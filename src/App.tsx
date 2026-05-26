@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
@@ -21,7 +21,7 @@ function b64ToBytes(b64: string): Uint8Array {
   return arr;
 }
 
-const RATIO_LABELS = ["自动", "1:1(1024²)", "3:2(1536×1024)", "2:3(1024×1536)", "16:9(3840×2160)", "9:16(2160×3840)"];
+const RATIO_LABELS = ["Auto", "1:1", "3:2", "2:3", "16:9", "9:16"];
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -53,9 +53,9 @@ export default function App() {
   const [loadingText, setLoadingText] = useState("");
   const [error, setError] = useState("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logsExpanded, setLogsExpanded] = useState(false);
   const [result, setResult] = useState<ImageResult | null>(null);
 
-  // edit tab state
   const [editImages, setEditImages] = useState<(string | null)[]>([null, null, null, null]);
   const [editPrompt, setEditPrompt] = useState("");
   const [editRatio, setEditRatio] = useState(0);
@@ -65,30 +65,39 @@ export default function App() {
   const [editModeration, setEditModeration] = useState("auto");
   const [editInputFidelity, setEditInputFidelity] = useState(false);
 
+  const autoResize = useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = "auto";
+    const max = window.innerHeight * 0.5;
+    const next = Math.min(el.scrollHeight, max);
+    el.style.height = next + "px";
+    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+  }, []);
+
   function appendLog(level: LogEntry["level"], message: string) {
     setLogs((prev) => [{ time: nowTime(), level, message }, ...prev].slice(0, 100));
   }
 
-  function clearLogs() {
-    setLogs([]);
-  }
+  function clearLogs() { setLogs([]); }
 
   async function handleGenerate() {
     if (!prompt.trim()) return;
     const startedAt = performance.now();
-    appendLog("info", `生成请求 | prompt=${shortText(prompt)} | ratio=${RATIO_LABELS[ratio]} | quality=${quality} | fmt=${outputFormat} | mod=${moderation}`);
+    appendLog("info", `生成 | ${shortText(prompt)} | ${RATIO_LABELS[ratio]} | ${quality}`);
     setLoading(true);
-    setLoadingText("正在生成图片，通常需要几十秒，请耐心等待...");
+    setLoadingText("正在生成图片，通常需要几十秒...");
     setError("");
     setResult(null);
     try {
-      const res = await invoke<ImageResult>("generate_image", { prompt, ratio, quality, outputFormat, outputCompression, moderation });
+      const res = await invoke<ImageResult>("generate_image", {
+        prompt, ratio, quality, outputFormat, outputCompression, moderation,
+      });
       setResult(res);
-      appendLog("info", `生成成功 | 耗时=${Math.round(performance.now() - startedAt)}ms | revised_prompt=${res.revised_prompt ? shortText(res.revised_prompt) : "无"}`);
+      appendLog("info", `完成 | ${Math.round(performance.now() - startedAt)}ms`);
     } catch (e: any) {
       const msg = String(e);
       setError(msg);
-      appendLog("error", `生成失败 | 耗时=${Math.round(performance.now() - startedAt)}ms | ${msg}`);
+      appendLog("error", msg);
     } finally {
       setLoading(false);
       setLoadingText("");
@@ -100,9 +109,9 @@ export default function App() {
     if (imgs.length === 0) { setError("请至少上传一张图片"); return; }
     if (!editPrompt.trim()) { setError("请输入编辑描述"); return; }
     const startedAt = performance.now();
-    appendLog("info", `编辑请求 | 图片数=${imgs.length} | prompt=${shortText(editPrompt)} | ratio=${RATIO_LABELS[editRatio]} | fidelity=${editInputFidelity}`);
+    appendLog("info", `编辑 | ${imgs.length}张 | ${shortText(editPrompt)}`);
     setLoading(true);
-    setLoadingText("正在编辑图片，参考图越多通常耗时越长，请耐心等待...");
+    setLoadingText("正在编辑图片，请耐心等待...");
     setError("");
     setResult(null);
     try {
@@ -113,11 +122,11 @@ export default function App() {
         moderation: editModeration, inputFidelity: editInputFidelity,
       });
       setResult(res);
-      appendLog("info", `编辑成功 | 耗时=${Math.round(performance.now() - startedAt)}ms | revised_prompt=${res.revised_prompt ? shortText(res.revised_prompt) : "无"}`);
+      appendLog("info", `完成 | ${Math.round(performance.now() - startedAt)}ms`);
     } catch (e: any) {
       const msg = String(e);
       setError(msg);
-      appendLog("error", `编辑失败 | 耗时=${Math.round(performance.now() - startedAt)}ms | ${msg}`);
+      appendLog("error", msg);
     } finally {
       setLoading(false);
       setLoadingText("");
@@ -126,23 +135,13 @@ export default function App() {
 
   function handleImageUpload(index: number, file: File | null) {
     if (!file) return;
-    appendLog("info", `选择参考图${index + 1} | name=${file.name} | size=${file.size}B`);
     fileToBase64(file).then((b64) => {
-      setEditImages((prev) => {
-        const next = [...prev];
-        next[index] = b64;
-        return next;
-      });
+      setEditImages((prev) => { const next = [...prev]; next[index] = b64; return next; });
     });
   }
 
   function removeImage(index: number) {
-    appendLog("info", `移除参考图${index + 1}`);
-    setEditImages((prev) => {
-      const next = [...prev];
-      next[index] = null;
-      return next;
-    });
+    setEditImages((prev) => { const next = [...prev]; next[index] = null; return next; });
   }
 
   function makeFileName(): string {
@@ -157,16 +156,14 @@ export default function App() {
     try {
       const path = await save({
         defaultPath: makeFileName(),
-        filters: [{ name: "PNG Image", extensions: ["png"] }],
+        filters: [{ name: "Image", extensions: [outputFormat === "jpeg" ? "jpg" : "png"] }],
       });
       if (path) {
         await writeFile(path, b64ToBytes(result.base64));
-        appendLog("info", `下载成功 | path=${path}`);
+        appendLog("info", `已保存 → ${path}`);
       }
     } catch (e: any) {
-      const msg = "保存失败: " + String(e);
-      setError(msg);
-      appendLog("error", msg);
+      setError("保存失败: " + String(e));
     }
   }
 
@@ -208,124 +205,159 @@ export default function App() {
   );
 
   return (
-    <div className="container">
-      <h1>GPT Image 2</h1>
-      <div className="tabs">
-        <button className={tab === "generate" ? "active" : ""} onClick={() => { setTab("generate"); setError(""); }}>
-          生成图像
-        </button>
-        <button className={tab === "edit" ? "active" : ""} onClick={() => { setTab("edit"); setError(""); }}>
-          编辑图像
-        </button>
-      </div>
-
-      {tab === "generate" && (
-        <div className="panel">
-          <textarea
-            rows={4}
-            placeholder="输入提示词，例：一只橘猫趴在书桌上晒太阳，水彩画风格"
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-          />
-          <div className="options">
-            {ratioSlider(ratio, setRatio)}
-            {qualitySelect(quality, setQuality)}
+    <div className="workspace">
+      {/* LEFT SIDEBAR */}
+      <div className="sidebar">
+        <div className="sidebar-header">
+          <h1>GPT Image 2</h1>
+          <div className="tabs">
+            <button className={tab === "generate" ? "active" : ""}
+              onClick={() => { setTab("generate"); setError(""); }}>
+              生成
+            </button>
+            <button className={tab === "edit" ? "active" : ""}
+              onClick={() => { setTab("edit"); setError(""); }}>
+              编辑
+            </button>
           </div>
-          <div className="options">
-            {fmtOptions(outputFormat, setOutputFormat, outputCompression, setOutputCompression)}
-            <label>审核
-              <select value={moderation} onChange={(e) => setModeration(e.target.value)}>
-                <option value="auto">自动</option>
-                <option value="low">宽松</option>
-              </select>
-            </label>
-          </div>
-          <button className="primary" onClick={handleGenerate} disabled={loading || !prompt.trim()}>
-            {loading ? "生成中..." : "生成图片"}
-          </button>
         </div>
-      )}
 
-      {tab === "edit" && (
-        <div className="panel">
-          <p className="hint">上传 1-4 张参考图片，描述你想要的修改效果</p>
-          <div className="image-grid">
-            {editImages.map((img, i) => (
-              <div key={i} className="upload-slot">
-                {img ? (
-                  <div className="preview-wrap">
-                    <img src={img} alt={`参考图${i + 1}`} />
-                    <button className="remove-btn" onClick={() => removeImage(i)}>×</button>
+        <div className="sidebar-content">
+          {tab === "generate" && (
+            <div className="panel">
+              <textarea placeholder="描述你想要的图片..."
+                value={prompt} onChange={(e) => { setPrompt(e.target.value); autoResize(e.target); }}
+                ref={(el) => { if (el) autoResize(el); }} />
+              <div className="options">
+                {ratioSlider(ratio, setRatio)}
+              </div>
+              <div className="options">
+                {qualitySelect(quality, setQuality)}
+                {fmtOptions(outputFormat, setOutputFormat, outputCompression, setOutputCompression)}
+              </div>
+              <div className="options">
+                <label>审核
+                  <select value={moderation} onChange={(e) => setModeration(e.target.value)}>
+                    <option value="auto">自动</option>
+                    <option value="low">宽松</option>
+                  </select>
+                </label>
+              </div>
+              <button className="primary" onClick={handleGenerate}
+                disabled={loading || !prompt.trim()}>
+                {loading ? "生成中..." : "生成图片"}
+              </button>
+            </div>
+          )}
+
+          {tab === "edit" && (
+            <div className="panel">
+              <p className="hint">上传 1-4 张参考图，描述修改效果</p>
+              <div className="image-grid">
+                {editImages.map((img, i) => (
+                  <div key={i} className="upload-slot">
+                    {img ? (
+                      <div className="preview-wrap">
+                        <img src={img} alt={`参考图${i + 1}`} />
+                        <button className="remove-btn" onClick={() => removeImage(i)}>×</button>
+                      </div>
+                    ) : (
+                      <label className="upload-label">
+                        <span>{i === 0 ? "必填" : "可选"}</span>
+                        <input type="file" accept="image/*"
+                          onChange={(e) => handleImageUpload(i, e.target.files?.[0] ?? null)} />
+                      </label>
+                    )}
                   </div>
-                ) : (
-                  <label className="upload-label">
-                    <span>{i === 0 ? "图片1(必填)" : `图片${i + 1}(可选)`}</span>
-                    <input type="file" accept="image/*" onChange={(e) => handleImageUpload(i, e.target.files?.[0] ?? null)} />
-                  </label>
-                )}
+                ))}
               </div>
-            ))}
-          </div>
-          <div className="options">
-            {ratioSlider(editRatio, setEditRatio)}
-            {qualitySelect(editQuality, setEditQuality)}
-          </div>
-          <div className="options">
-            {fmtOptions(editOutputFormat, setEditOutputFormat, editOutputCompression, setEditOutputCompression)}
-            <label>审核
-              <select value={editModeration} onChange={(e) => setEditModeration(e.target.value)}>
-                <option value="auto">自动</option>
-                <option value="low">宽松</option>
-              </select>
-            </label>
-          </div>
-          <label className="checkbox-label">
-            <input type="checkbox" checked={editInputFidelity}
-              onChange={(e) => setEditInputFidelity(e.target.checked)} />
-            高保真 (尽量保留原图主体)
-          </label>
-          <textarea
-            rows={3}
-            placeholder="输入编辑描述，例：把背景换成星空"
-            value={editPrompt}
-            onChange={(e) => setEditPrompt(e.target.value)}
-          />
-          <button className="primary" onClick={handleEdit} disabled={loading || !editPrompt.trim()}>
-            {loading ? "编辑中..." : "编辑图片"}
-          </button>
-        </div>
-      )}
-
-      {error && <div className="error">{error}</div>}
-
-      {result && (
-        <div className="result">
-          <img src={`data:image/png;base64,${result.base64}`} alt="结果" />
-          {result.revised_prompt && <p className="revised">优化后的提示词: {result.revised_prompt}</p>}
-          <button className="download-btn" onClick={handleDownload}>下载图片</button>
-        </div>
-      )}
-
-      <div className="log-panel">
-        <div className="log-header">
-          <h2>调试日志</h2>
-          <button className="clear-btn" onClick={clearLogs}>清空</button>
-        </div>
-        <div className="log-list">
-          {logs.length === 0 ? (
-            <div className="log-empty">暂无日志</div>
-          ) : (
-            logs.map((log, i) => (
-              <div key={`${log.time}-${i}`} className={`log-entry ${log.level}`}>
-                <span className="log-time">[{log.time}]</span>
-                <span className="log-message">{log.message}</span>
+              <div className="options">
+                {ratioSlider(editRatio, setEditRatio)}
               </div>
-            ))
+              <div className="options">
+                {qualitySelect(editQuality, setEditQuality)}
+                {fmtOptions(editOutputFormat, setEditOutputFormat, editOutputCompression, setEditOutputCompression)}
+              </div>
+              <div className="options">
+                <label>审核
+                  <select value={editModeration} onChange={(e) => setEditModeration(e.target.value)}>
+                    <option value="auto">自动</option>
+                    <option value="low">宽松</option>
+                  </select>
+                </label>
+              </div>
+              <label className="checkbox-label">
+                <input type="checkbox" checked={editInputFidelity}
+                  onChange={(e) => setEditInputFidelity(e.target.checked)} />
+                高保真模式
+              </label>
+              <textarea placeholder="描述你想要的修改..."
+                value={editPrompt} onChange={(e) => { setEditPrompt(e.target.value); autoResize(e.target); }}
+                ref={(el) => { if (el) autoResize(el); }} />
+              <button className="primary" onClick={handleEdit}
+                disabled={loading || !editPrompt.trim()}>
+                {loading ? "编辑中..." : "编辑图片"}
+              </button>
+            </div>
+          )}
+
+          {error && <div className="error">{error}</div>}
+        </div>
+
+        {/* LOG PANEL */}
+        <div className="log-panel">
+          <div className="log-header" onClick={() => setLogsExpanded(!logsExpanded)}>
+            <h2>日志 ({logs.length})</h2>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              {logsExpanded && <button className="clear-btn" onClick={(e) => { e.stopPropagation(); clearLogs(); }}>清空</button>}
+              <span className={`log-toggle ${logsExpanded ? "expanded" : ""}`}>▼</span>
+            </div>
+          </div>
+          {logsExpanded && (
+            <div className="log-list">
+              {logs.length === 0 ? (
+                <div className="log-empty">暂无日志</div>
+              ) : (
+                logs.map((log, i) => (
+                  <div key={`${log.time}-${i}`} className={`log-entry ${log.level}`}>
+                    <span className="log-time">[{log.time}]</span>
+                    <span className="log-message">{log.message}</span>
+                  </div>
+                ))
+              )}
+            </div>
           )}
         </div>
       </div>
 
-      {loading && <div className="loading-overlay"><div className="loading-box"><div className="spinner" /><p>{loadingText}</p></div></div>}
+      {/* RIGHT PREVIEW AREA */}
+      <div className="preview-area">
+        {loading && (
+          <div className="loading-state">
+            <div className="loading-spinner" />
+            <p>{loadingText}</p>
+          </div>
+        )}
+
+        {!loading && !result && (
+          <div className="empty-state">
+            <div className="empty-state-icon">✦</div>
+            <p>输入提示词并点击生成，图片将在此处显示</p>
+          </div>
+        )}
+
+        {!loading && result && (
+          <div className="result">
+            <img src={`data:image/${outputFormat};base64,${result.base64}`} alt="生成结果" />
+            <div className="result-actions">
+              <button className="download-btn" onClick={handleDownload}>下载图片</button>
+            </div>
+            {result.revised_prompt && (
+              <p className="revised">优化提示词: {result.revised_prompt}</p>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
