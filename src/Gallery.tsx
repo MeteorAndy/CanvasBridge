@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { readFile } from "@tauri-apps/plugin-fs";
 import { open } from "@tauri-apps/plugin-dialog";
-import GalleryFilters from "./GalleryFilters";
 import GalleryGrid from "./GalleryGrid";
 import Lightbox from "./Lightbox";
 import BatchToolbar from "./BatchToolbar";
@@ -40,16 +39,14 @@ export interface DateGroup {
 
 interface Props {
   galleryDir: string | null;
+  filters: FilterState;
   onEditWith: (imageBase64: string) => void;
   onGenerateVariant: (prompt: string) => void;
 }
 
-export default function Gallery({ galleryDir, onEditWith, onGenerateVariant }: Props) {
+export default function Gallery({ galleryDir, filters, onEditWith, onGenerateVariant }: Props) {
   const [items, setItems] = useState<HistoryItem[]>([]);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
-  const [filters, setFilters] = useState<FilterState>({
-    search: "", sort: "newest", mode: "all", ratio: "all", favOnly: false,
-  });
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
@@ -134,26 +131,23 @@ export default function Gallery({ galleryDir, onEditWith, onGenerateVariant }: P
   const clearSelection = () => setSelected(new Set());
 
   return (
-    <div className="gallery-container">
-      <GalleryFilters filters={filters} onChange={setFilters} />
-      <div className="gallery-main">
-        {loading && items.length === 0 ? (
-          <div className="gallery-empty">加载中...</div>
-        ) : filtered.length === 0 ? (
-          <div className="gallery-empty">
-            {items.length === 0 ? "图库为空，生成图片后将自动保存到这里" : "没有匹配的图片"}
-          </div>
-        ) : (
-          <GalleryGrid
-            groups={groups}
-            thumbs={thumbs}
-            selected={selected}
-            onSelect={toggleSelect}
-            onOpen={(item) => setLightboxIndex(filtered.indexOf(item))}
-            onLoadThumb={loadThumb}
-          />
-        )}
-      </div>
+    <div className="gallery-main">
+      {loading && items.length === 0 ? (
+        <div className="gallery-empty">加载中...</div>
+      ) : filtered.length === 0 ? (
+        <div className="gallery-empty">
+          {items.length === 0 ? "图库为空，生成图片后将自动保存到这里" : "没有匹配的图片"}
+        </div>
+      ) : (
+        <GalleryGrid
+          groups={groups}
+          thumbs={thumbs}
+          selected={selected}
+          onSelect={toggleSelect}
+          onOpen={(item) => setLightboxIndex(filtered.indexOf(item))}
+          onLoadThumb={loadThumb}
+        />
+      )}
       {selected.size > 0 && (
         <BatchToolbar
           count={selected.size}

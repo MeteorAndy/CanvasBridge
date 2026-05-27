@@ -4,6 +4,8 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import Settings from "./Settings";
 import Gallery from "./Gallery";
+import GalleryFilters from "./GalleryFilters";
+import type { FilterState } from "./Gallery";
 
 type Tab = "generate" | "edit" | "gallery";
 interface ImageResult {
@@ -81,6 +83,9 @@ export default function App() {
 
   const [galleryDir, setGalleryDir] = useState<string | null>(null);
   const [galleryKey, setGalleryKey] = useState(0);
+  const [galleryFilters, setGalleryFilters] = useState<FilterState>({
+    search: "", sort: "newest", mode: "all", ratio: "all", favOnly: false,
+  });
 
   useEffect(() => {
     invoke<boolean>("has_config").then(setConfigReady);
@@ -345,7 +350,7 @@ export default function App() {
 
           {tab === "gallery" && (
             <div className="panel">
-              <p className="hint">在右侧浏览和管理已生成的图片</p>
+              <GalleryFilters filters={galleryFilters} onChange={setGalleryFilters} />
             </div>
           )}
 
@@ -384,6 +389,7 @@ export default function App() {
           <Gallery
             key={galleryKey}
             galleryDir={galleryDir}
+            filters={galleryFilters}
             onEditWith={(imageBase64) => {
               setEditImages([imageBase64, null, null, null]);
               setTab("edit");
