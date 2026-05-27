@@ -31,3 +31,6 @@ base64 = "0.22"
 dirs = "6"
 chrono = "0.4"
 rand = "0.8"
+arboard = "3"
+opener = "0.7"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
