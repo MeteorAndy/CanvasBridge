@@ -1,4 +1,5 @@
 mod config;
+mod gallery;
 
 use base64::Engine;
 use reqwest::multipart;
