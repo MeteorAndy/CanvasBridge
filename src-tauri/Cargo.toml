@@ -32,5 +32,5 @@ dirs = "6"
 chrono = "0.4"
 rand = "0.8"
 arboard = "3"
-opener = "0.7"
+opener = { version = "0.7", features = ["reveal"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

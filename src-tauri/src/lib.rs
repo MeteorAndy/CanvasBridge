@@ -93,6 +93,56 @@ async fn set_gallery_dir(path: String) -> Result<(), String> {
     config::write_config(&cfg)
 }
 
+#[tauri::command]
+async fn gallery_toggle_favorite(id: String) -> Result<bool, String> {
+    let cfg = config::read_config()?;
+    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    gallery::toggle_favorite(&dir, &id)
+}
+
+#[tauri::command]
+async fn gallery_delete_batch(ids: Vec<String>) -> Result<u32, String> {
+    let cfg = config::read_config()?;
+    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    gallery::delete_batch(&dir, &ids)
+}
+
+#[tauri::command]
+async fn gallery_open_in_explorer(id: String) -> Result<(), String> {
+    let cfg = config::read_config()?;
+    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    let index = gallery::read_index(&dir)?;
+    let item = index.items.iter().find(|i| i.id == id)
+        .ok_or("未找到项目")?;
+    let path = std::path::Path::new(&dir).join(&item.filename);
+    opener::reveal(&path).map_err(|e| format!("打开文件位置失败: {e}"))
+}
+
+#[tauri::command]
+async fn gallery_copy_to_clipboard(id: String) -> Result<(), String> {
+    let cfg = config::read_config()?;
+    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    let index = gallery::read_index(&dir)?;
+    let item = index.items.iter().find(|i| i.id == id)
+        .ok_or("未找到项目")?;
+    let path = std::path::Path::new(&dir).join(&item.filename);
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("读取图片失败: {e}"))?;
+    let img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("解码图片失败: {e}"))?;
+    let rgba = img.to_rgba8();
+    let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+    let img_data = arboard::ImageData {
+        width: w,
+        height: h,
+        bytes: std::borrow::Cow::Owned(rgba.into_raw()),
+    };
+    let mut clipboard = arboard::Clipboard::new()
+        .map_err(|e| format!("无法访问剪贴板: {e}"))?;
+    clipboard.set_image(img_data)
+        .map_err(|e| format!("复制到剪贴板失败: {e}"))
+}
+
 fn auto_save_to_gallery(
     dir: &str,
     result: &ImageResult,
@@ -305,7 +355,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             generate_image, edit_image,
             get_config, save_config, has_config,
-            get_history, delete_history_item, set_gallery_dir
+            get_history, delete_history_item, set_gallery_dir,
+            gallery_toggle_favorite, gallery_delete_batch,
+            gallery_open_in_explorer, gallery_copy_to_clipboard
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
