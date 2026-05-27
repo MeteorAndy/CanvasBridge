@@ -3,8 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import Settings from "./Settings";
+import { useGallery, GallerySidebar, GalleryPreview } from "./Gallery";
 
-type Tab = "generate" | "edit";
+type Tab = "generate" | "edit" | "gallery";
 interface ImageResult {
   base64: string;
   revised_prompt: string | null;
@@ -76,6 +77,26 @@ export default function App() {
     el.style.height = next + "px";
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
   }, []);
+
+  function handleGalleryReuse(mode: "generate" | "edit", prompt: string, params: any) {
+    if (mode === "generate") {
+      setPrompt(prompt);
+      setRatio(params.ratio);
+      setQuality(params.quality);
+      setOutputFormat(params.format);
+      setModeration(params.moderation);
+      setTab("generate");
+    } else {
+      setEditPrompt(prompt);
+      setEditRatio(params.ratio);
+      setEditQuality(params.quality);
+      setEditOutputFormat(params.format);
+      setEditModeration(params.moderation);
+      setTab("edit");
+    }
+  }
+
+  const gallery = useGallery(handleGalleryReuse);
 
   useEffect(() => {
     invoke<boolean>("has_config").then(setConfigReady);
@@ -235,6 +256,10 @@ export default function App() {
               onClick={() => { setTab("edit"); setError(""); }}>
               编辑
             </button>
+            <button className={tab === "gallery" ? "active" : ""}
+              onClick={() => { setTab("gallery"); setError(""); }}>
+              图库
+            </button>
           </div>
         </div>
 
@@ -317,6 +342,8 @@ export default function App() {
             </div>
           )}
 
+          {tab === "gallery" && <GallerySidebar gallery={gallery} />}
+
           {error && <div className="error">{error}</div>}
         </div>
 
@@ -348,30 +375,36 @@ export default function App() {
 
       {/* RIGHT PREVIEW AREA */}
       <div className="preview-area">
-        {loading && (
-          <div className="loading-state">
-            <div className="loading-spinner" />
-            <p>{loadingText}</p>
-          </div>
-        )}
-
-        {!loading && !result && (
-          <div className="empty-state">
-            <div className="empty-state-icon">✦</div>
-            <p>输入提示词并点击生成，图片将在此处显示</p>
-          </div>
-        )}
-
-        {!loading && result && (
-          <div className="result">
-            <img src={`data:image/${outputFormat};base64,${result.base64}`} alt="生成结果" />
-            <div className="result-actions">
-              <button className="download-btn" onClick={handleDownload}>下载图片</button>
-            </div>
-            {result.revised_prompt && (
-              <p className="revised">优化提示词: {result.revised_prompt}</p>
+        {tab === "gallery" ? (
+          <GalleryPreview gallery={gallery} />
+        ) : (
+          <>
+            {loading && (
+              <div className="loading-state">
+                <div className="loading-spinner" />
+                <p>{loadingText}</p>
+              </div>
             )}
-          </div>
+
+            {!loading && !result && (
+              <div className="empty-state">
+                <div className="empty-state-icon">✦</div>
+                <p>输入提示词并点击生成，图片将在此处显示</p>
+              </div>
+            )}
+
+            {!loading && result && (
+              <div className="result">
+                <img src={`data:image/${outputFormat};base64,${result.base64}`} alt="生成结果" />
+                <div className="result-actions">
+                  <button className="download-btn" onClick={handleDownload}>下载图片</button>
+                </div>
+                {result.revised_prompt && (
+                  <p className="revised">优化提示词: {result.revised_prompt}</p>
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
       {showSettings && <Settings isSetup={false} onClose={() => setShowSettings(false)} onSaved={() => setShowSettings(false)} />}
