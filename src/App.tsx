@@ -3,12 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import Settings from "./Settings";
-import { useGallery, GallerySidebar, GalleryPreview } from "./Gallery";
+import Gallery from "./Gallery";
 
 type Tab = "generate" | "edit" | "gallery";
 interface ImageResult {
   base64: string;
   revised_prompt: string | null;
+  gallery_warning: string | null;
 }
 interface LogEntry {
   time: string;
@@ -78,28 +79,14 @@ export default function App() {
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
   }, []);
 
-  function handleGalleryReuse(mode: "generate" | "edit", prompt: string, params: any) {
-    if (mode === "generate") {
-      setPrompt(prompt);
-      setRatio(params.ratio);
-      setQuality(params.quality);
-      setOutputFormat(params.format);
-      setModeration(params.moderation);
-      setTab("generate");
-    } else {
-      setEditPrompt(prompt);
-      setEditRatio(params.ratio);
-      setEditQuality(params.quality);
-      setEditOutputFormat(params.format);
-      setEditModeration(params.moderation);
-      setTab("edit");
-    }
-  }
-
-  const gallery = useGallery(handleGalleryReuse);
+  const [galleryDir, setGalleryDir] = useState<string | null>(null);
+  const [galleryKey, setGalleryKey] = useState(0);
 
   useEffect(() => {
     invoke<boolean>("has_config").then(setConfigReady);
+    invoke<{ gallery_dir: string | null }>("get_config").then(cfg => {
+      setGalleryDir(cfg.gallery_dir);
+    }).catch(() => {});
   }, []);
 
   function appendLog(level: LogEntry["level"], message: string) {
@@ -121,7 +108,13 @@ export default function App() {
         prompt, ratio, quality, outputFormat, outputCompression, moderation,
       });
       setResult(res);
-      appendLog("info", `完成 | ${Math.round(performance.now() - startedAt)}ms`);
+      const elapsed = Math.round(performance.now() - startedAt);
+      appendLog("info", `完成 | ${elapsed}ms`);
+      if (res.gallery_warning) {
+        appendLog("error", res.gallery_warning);
+      } else {
+        setGalleryKey(k => k + 1);
+      }
     } catch (e: any) {
       const msg = String(e);
       setError(msg);
@@ -150,7 +143,13 @@ export default function App() {
         moderation: editModeration, inputFidelity: editInputFidelity,
       });
       setResult(res);
-      appendLog("info", `完成 | ${Math.round(performance.now() - startedAt)}ms`);
+      const elapsed = Math.round(performance.now() - startedAt);
+      appendLog("info", `完成 | ${elapsed}ms`);
+      if (res.gallery_warning) {
+        appendLog("error", res.gallery_warning);
+      } else {
+        setGalleryKey(k => k + 1);
+      }
     } catch (e: any) {
       const msg = String(e);
       setError(msg);
@@ -245,7 +244,9 @@ export default function App() {
         <div className="sidebar-header">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <h1>GPT Image 2</h1>
-            <button className="gear-btn" onClick={() => setShowSettings(true)}>⚙</button>
+            <button className="gear-btn" onClick={() => setShowSettings(true)}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
           </div>
           <div className="tabs">
             <button className={tab === "generate" ? "active" : ""}
@@ -342,7 +343,11 @@ export default function App() {
             </div>
           )}
 
-          {tab === "gallery" && <GallerySidebar gallery={gallery} />}
+          {tab === "gallery" && (
+            <div className="panel">
+              <p className="hint">在右侧浏览和管理已生成的图片</p>
+            </div>
+          )}
 
           {error && <div className="error">{error}</div>}
         </div>
@@ -376,7 +381,18 @@ export default function App() {
       {/* RIGHT PREVIEW AREA */}
       <div className="preview-area">
         {tab === "gallery" ? (
-          <GalleryPreview gallery={gallery} />
+          <Gallery
+            key={galleryKey}
+            galleryDir={galleryDir}
+            onEditWith={(imageBase64) => {
+              setEditImages([imageBase64, null, null, null]);
+              setTab("edit");
+            }}
+            onGenerateVariant={(p) => {
+              setPrompt(p);
+              setTab("generate");
+            }}
+          />
         ) : (
           <>
             {loading && (
@@ -388,7 +404,9 @@ export default function App() {
 
             {!loading && !result && (
               <div className="empty-state">
-                <div className="empty-state-icon">✦</div>
+                <div className="empty-state-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
+                </div>
                 <p>输入提示词并点击生成，图片将在此处显示</p>
               </div>
             )}

@@ -1,16 +1,20 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
 import { readFile } from "@tauri-apps/plugin-fs";
+import { open } from "@tauri-apps/plugin-dialog";
+import GalleryFilters from "./GalleryFilters";
+import GalleryGrid from "./GalleryGrid";
+import Lightbox from "./Lightbox";
+import BatchToolbar from "./BatchToolbar";
 
-interface GalleryParams {
+export interface GalleryParams {
   ratio: number;
   quality: string;
   format: string;
   moderation: string;
 }
 
-interface HistoryItem {
+export interface HistoryItem {
   id: string;
   filename: string;
   prompt: string;
@@ -18,220 +22,188 @@ interface HistoryItem {
   mode: string;
   params: GalleryParams;
   created_at: string;
+  favorite: boolean;
 }
 
-interface GalleryState {
-  galleryDir: string | null;
-  items: HistoryItem[];
+export interface FilterState {
   search: string;
-  filteredItems: HistoryItem[];
-  selectedItem: HistoryItem | null;
-  thumbnails: Record<string, string>;
-  loading: boolean;
-  setSearch: (s: string) => void;
-  selectItem: (item: HistoryItem | null) => void;
-  pickDirectory: () => void;
-  deleteItem: (id: string) => void;
-  refresh: () => void;
+  sort: "newest" | "oldest";
+  mode: "all" | "generate" | "edit";
+  ratio: "all" | number;
+  favOnly: boolean;
 }
 
-export function useGallery(
-  onReuse: (mode: "generate" | "edit", prompt: string, params: GalleryParams) => void
-): GalleryState & { onReuse: typeof onReuse } {
-  const [galleryDir, setGalleryDir] = useState<string | null>(null);
+export interface DateGroup {
+  label: string;
+  items: HistoryItem[];
+}
+
+interface Props {
+  galleryDir: string | null;
+  onEditWith: (imageBase64: string) => void;
+  onGenerateVariant: (prompt: string) => void;
+}
+
+export default function Gallery({ galleryDir, onEditWith, onGenerateVariant }: Props) {
   const [items, setItems] = useState<HistoryItem[]>([]);
-  const [search, setSearch] = useState("");
-  const [selectedItem, setSelectedItem] = useState<HistoryItem | null>(null);
-  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [filters, setFilters] = useState<FilterState>({
+    search: "", sort: "newest", mode: "all", ratio: "all", favOnly: false,
+  });
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
 
   const loadData = useCallback(async () => {
+    if (!galleryDir) return;
     setLoading(true);
     try {
-      const cfg = await invoke<{ gallery_dir: string | null }>("get_config");
-      setGalleryDir(cfg.gallery_dir);
-      if (cfg.gallery_dir) {
-        const history = await invoke<HistoryItem[]>("get_history");
-        setItems(history);
-      }
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { loadData(); }, [loadData]);
-
-  // Load thumbnails when items or galleryDir change
-  useEffect(() => {
-    if (!galleryDir || items.length === 0) return;
-    let cancelled = false;
-    async function loadThumbs() {
+      const list = await invoke<HistoryItem[]>("get_history");
+      setItems(list);
       const newThumbs: Record<string, string> = {};
-      for (const item of items) {
-        if (cancelled) break;
+      for (const item of list.slice(0, 50)) {
         try {
           const bytes = await readFile(`${galleryDir}/${item.filename}`);
           const blob = new Blob([bytes]);
           newThumbs[item.id] = URL.createObjectURL(blob);
-        } catch {
-          newThumbs[item.id] = "";
-        }
+        } catch { /* file missing */ }
       }
-      if (!cancelled) setThumbnails(newThumbs);
+      setThumbs(prev => ({ ...prev, ...newThumbs }));
+    } catch (e) {
+      console.error("加载图库失败:", e);
+    } finally {
+      setLoading(false);
     }
-    loadThumbs();
-    return () => { cancelled = true; };
-  }, [galleryDir, items]);
+  }, [galleryDir]);
 
-  const filteredItems = items.filter((item) =>
-    item.prompt.toLowerCase().includes(search.toLowerCase())
-  );
+  useEffect(() => { loadData(); }, [loadData]);
 
-  const pickDirectory = useCallback(async () => {
-    const dir = await open({ directory: true });
-    if (dir) {
-      await invoke("set_gallery_dir", { path: dir });
-      setGalleryDir(dir);
-      const history = await invoke<HistoryItem[]>("get_history");
-      setItems(history);
+  const loadThumb = useCallback(async (item: HistoryItem) => {
+    if (thumbs[item.id] || !galleryDir) return;
+    try {
+      const bytes = await readFile(`${galleryDir}/${item.filename}`);
+      const blob = new Blob([bytes]);
+      setThumbs(prev => ({ ...prev, [item.id]: URL.createObjectURL(blob) }));
+    } catch { /* file missing */ }
+  }, [thumbs, galleryDir]);
+
+  const filtered = useMemo(() => {
+    let result = items
+      .filter(i => !filters.search || i.prompt.toLowerCase().includes(filters.search.toLowerCase()))
+      .filter(i => filters.mode === "all" || i.mode === filters.mode)
+      .filter(i => filters.ratio === "all" || i.params.ratio === filters.ratio)
+      .filter(i => !filters.favOnly || i.favorite);
+    result.sort((a, b) => filters.sort === "newest"
+      ? b.created_at.localeCompare(a.created_at)
+      : a.created_at.localeCompare(b.created_at));
+    return result;
+  }, [items, filters]);
+
+  const groups = useMemo((): DateGroup[] => {
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const weekAgo = new Date(now.getTime() - 7 * 86400000);
+    const today: HistoryItem[] = [];
+    const week: HistoryItem[] = [];
+    const older: HistoryItem[] = [];
+    for (const item of filtered) {
+      const d = item.created_at.slice(0, 10);
+      if (d === todayStr) today.push(item);
+      else if (new Date(item.created_at) >= weekAgo) week.push(item);
+      else older.push(item);
     }
-  }, []);
+    const g: DateGroup[] = [];
+    if (today.length) g.push({ label: "今天", items: today });
+    if (week.length) g.push({ label: "本周", items: week });
+    if (older.length) g.push({ label: "更早", items: older });
+    return g;
+  }, [filtered]);
 
-  const deleteItem = useCallback(async (id: string) => {
-    await invoke("delete_history_item", { id });
-    setSelectedItem(null);
-    loadData();
-  }, [loadData]);
+  const refresh = useCallback(() => { loadData(); }, [loadData]);
 
-  return {
-    galleryDir, items, search, filteredItems, selectedItem, thumbnails, loading,
-    setSearch, selectItem: setSelectedItem, pickDirectory, deleteItem,
-    refresh: loadData, onReuse,
+  const toggleSelect = (id: string) => {
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
-}
 
-export function GallerySidebar({ gallery }: { gallery: ReturnType<typeof useGallery> }) {
-  const { galleryDir, search, setSearch, filteredItems, pickDirectory, loading } = gallery;
-
-  if (loading) {
-    return <div className="panel"><p style={{ color: "var(--text-dim)" }}>加载中...</p></div>;
-  }
-
-  if (!galleryDir) {
-    return (
-      <div className="panel">
-        <p style={{ color: "var(--text-dim)", fontSize: 13 }}>
-          选择一个目录来保存和浏览你的创作
-        </p>
-        <button className="primary" onClick={pickDirectory}>选择目录</button>
-      </div>
-    );
-  }
+  const selectAll = () => setSelected(new Set(filtered.map(i => i.id)));
+  const clearSelection = () => setSelected(new Set());
 
   return (
-    <div className="panel">
-      <input
-        className="gallery-search"
-        type="text"
-        placeholder="搜索提示词..."
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
-      <p className="gallery-count">{filteredItems.length} 张图片</p>
-    </div>
-  );
-}
-
-const RATIO_LABELS = ["Auto", "1:1", "3:2", "2:3", "16:9", "9:16"];
-
-export function GalleryPreview({ gallery }: { gallery: ReturnType<typeof useGallery> }) {
-  const { galleryDir, filteredItems, selectedItem, selectItem, thumbnails,
-    deleteItem, onReuse, pickDirectory, loading } = gallery;
-
-  if (loading) {
-    return (
-      <div className="loading-state">
-        <div className="loading-spinner" />
-        <p>加载图库...</p>
-      </div>
-    );
-  }
-
-  if (!galleryDir) {
-    return (
-      <div className="empty-state">
-        <div className="empty-state-icon">🖼</div>
-        <p>选择一个目录来保存和浏览你的创作</p>
-        <button className="primary" onClick={pickDirectory}>选择目录</button>
-      </div>
-    );
-  }
-
-  // Detail view
-  if (selectedItem) {
-    const imgUrl = thumbnails[selectedItem.id];
-    return (
-      <div className="gallery-detail">
-        {imgUrl ? (
-          <img src={imgUrl} alt={selectedItem.prompt} />
+    <div className="gallery-container">
+      <GalleryFilters filters={filters} onChange={setFilters} />
+      <div className="gallery-main">
+        {loading && items.length === 0 ? (
+          <div className="gallery-empty">加载中...</div>
+        ) : filtered.length === 0 ? (
+          <div className="gallery-empty">
+            {items.length === 0 ? "图库为空，生成图片后将自动保存到这里" : "没有匹配的图片"}
+          </div>
         ) : (
-          <div className="empty-state"><p>图片不可用</p></div>
+          <GalleryGrid
+            groups={groups}
+            thumbs={thumbs}
+            selected={selected}
+            onSelect={toggleSelect}
+            onOpen={(item) => setLightboxIndex(filtered.indexOf(item))}
+            onLoadThumb={loadThumb}
+          />
         )}
-        <div className="gallery-meta">
-          <p className="gallery-prompt">{selectedItem.prompt}</p>
-          {selectedItem.revised_prompt && (
-            <p className="gallery-revised">优化: {selectedItem.revised_prompt}</p>
-          )}
-          <p className="gallery-params">
-            {selectedItem.mode === "generate" ? "生成" : "编辑"} ·{" "}
-            {RATIO_LABELS[selectedItem.params.ratio]} ·{" "}
-            {selectedItem.params.quality} · {selectedItem.params.format}
-          </p>
-          <p className="gallery-params" style={{ fontSize: 11 }}>
-            {new Date(selectedItem.created_at).toLocaleString("zh-CN")}
-          </p>
-        </div>
-        <div className="gallery-actions">
-          <button className="download-btn" onClick={() => selectItem(null)}>
-            返回图库
-          </button>
-          <button className="download-btn" onClick={() => {
-            onReuse(
-              selectedItem.mode as "generate" | "edit",
-              selectedItem.prompt,
-              selectedItem.params
-            );
-          }}>重新使用参数</button>
-          <button className="download-btn" style={{ borderColor: "var(--danger)", color: "var(--danger)" }}
-            onClick={() => deleteItem(selectedItem.id)}>删除</button>
-        </div>
       </div>
-    );
-  }
-
-  // Grid view
-  if (filteredItems.length === 0) {
-    return (
-      <div className="empty-state">
-        <div className="empty-state-icon">✦</div>
-        <p>图库为空，生成图片后将在此处显示</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="gallery-grid">
-      {filteredItems.map((item) => (
-        <div key={item.id} className="gallery-thumb" onClick={() => selectItem(item)}>
-          {thumbnails[item.id] ? (
-            <img src={thumbnails[item.id]} alt={item.prompt} />
-          ) : (
-            <span style={{ color: "var(--text-dim)", fontSize: 11 }}>...</span>
-          )}
-        </div>
-      ))}
+      {selected.size > 0 && (
+        <BatchToolbar
+          count={selected.size}
+          onSelectAll={selectAll}
+          onClear={clearSelection}
+          onDelete={async () => {
+            if (!confirm(`确定删除 ${selected.size} 张图片？`)) return;
+            await invoke("gallery_delete_batch", { ids: [...selected] });
+            clearSelection();
+            refresh();
+          }}
+          onExport={async () => {
+            const dir = await open({ directory: true, title: "选择导出目录" });
+            if (!dir || !galleryDir) return;
+            for (const id of selected) {
+              const item = items.find(i => i.id === id);
+              if (item) {
+                try {
+                  const bytes = await readFile(`${galleryDir}/${item.filename}`);
+                  const { writeFile } = await import("@tauri-apps/plugin-fs");
+                  await writeFile(`${dir}/${item.filename}`, bytes);
+                } catch { /* skip */ }
+              }
+            }
+            clearSelection();
+          }}
+        />
+      )}
+      {lightboxIndex !== null && (
+        <Lightbox
+          items={filtered}
+          currentIndex={lightboxIndex}
+          thumbs={thumbs}
+          galleryDir={galleryDir!}
+          onClose={() => setLightboxIndex(null)}
+          onNavigate={setLightboxIndex}
+          onToggleFavorite={async (id) => {
+            await invoke("gallery_toggle_favorite", { id });
+            refresh();
+          }}
+          onDelete={async (id) => {
+            if (!confirm("确定删除这张图片？")) return;
+            await invoke("delete_history_item", { id });
+            setLightboxIndex(null);
+            refresh();
+          }}
+          onEditWith={onEditWith}
+          onGenerateVariant={onGenerateVariant}
+        />
+      )}
     </div>
   );
 }
