@@ -6,9 +6,6 @@ use reqwest::multipart;
 use serde::Serialize;
 use std::time::Duration;
 
-const API_KEY: &str = "sk-uzyRSGDC8WXO0bmQads4tSOX2SWuCRUCbdf3pVcWrGC8GZFb";
-const BASE_URL: &str = "https://www.packyapi.com/v1";
-
 fn ratio_to_size(idx: i32) -> Option<&'static str> {
     match idx {
         1 => Some("2880x2880"),
@@ -54,6 +51,73 @@ pub struct ImageResult {
 }
 
 #[tauri::command]
+async fn get_config() -> Result<config::AppConfig, String> {
+    config::read_config()
+}
+
+#[tauri::command]
+async fn save_config(api_key: String, base_url: String, model: String) -> Result<(), String> {
+    let mut cfg = config::read_config()?;
+    cfg.api_key = api_key;
+    cfg.base_url = base_url;
+    cfg.model = model;
+    config::write_config(&cfg)
+}
+
+#[tauri::command]
+async fn has_config() -> Result<bool, String> {
+    config::has_api_key()
+}
+
+#[tauri::command]
+async fn get_history() -> Result<Vec<gallery::HistoryItem>, String> {
+    let cfg = config::read_config()?;
+    match cfg.gallery_dir {
+        Some(dir) => gallery::read_index(&dir).map(|idx| idx.items),
+        None => Ok(vec![]),
+    }
+}
+
+#[tauri::command]
+async fn delete_history_item(id: String) -> Result<(), String> {
+    let cfg = config::read_config()?;
+    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    gallery::delete_item(&dir, &id)
+}
+
+#[tauri::command]
+async fn set_gallery_dir(path: String) -> Result<(), String> {
+    let mut cfg = config::read_config()?;
+    cfg.gallery_dir = Some(path);
+    config::write_config(&cfg)
+}
+
+fn auto_save_to_gallery(
+    dir: &str,
+    result: &ImageResult,
+    prompt: &str,
+    mode: &str,
+    params: &gallery::GalleryParams,
+) -> Result<(), String> {
+    let id = gallery::generate_id();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&result.base64)
+        .map_err(|e| format!("base64解码失败: {e}"))?;
+    let filename = gallery::save_image(dir, &bytes, &id, &params.format)?;
+    let mut index = gallery::read_index(dir)?;
+    index.items.insert(0, gallery::HistoryItem {
+        id,
+        filename,
+        prompt: prompt.to_string(),
+        revised_prompt: result.revised_prompt.clone(),
+        mode: mode.to_string(),
+        params: params.clone(),
+        created_at: chrono::Utc::now().to_rfc3339(),
+    });
+    gallery::write_index(dir, &index)
+}
+
+#[tauri::command]
 async fn generate_image(
     prompt: String,
     ratio: i32,
@@ -62,9 +126,13 @@ async fn generate_image(
     output_compression: i32,
     moderation: String,
 ) -> Result<ImageResult, String> {
+    let cfg = config::read_config()?;
+    if cfg.api_key.is_empty() {
+        return Err("请先配置 API Key".into());
+    }
     let client = http_client()?;
     let mut body = serde_json::json!({
-        "model": "gpt-image-2",
+        "model": cfg.model,
         "prompt": prompt,
         "response_format": "b64_json",
         "output_format": output_format
@@ -73,18 +141,18 @@ async fn generate_image(
         body["size"] = serde_json::Value::String(size.to_string());
     }
     if quality != "auto" {
-        body["quality"] = serde_json::Value::String(quality);
+        body["quality"] = serde_json::Value::String(quality.clone());
     }
     if output_format == "jpeg" && output_compression > 0 {
         body["output_compression"] = serde_json::Value::Number(output_compression.into());
     }
     if moderation != "auto" {
-        body["moderation"] = serde_json::Value::String(moderation);
+        body["moderation"] = serde_json::Value::String(moderation.clone());
     }
 
     let resp = client
-        .post(format!("{}/images/generations", BASE_URL))
-        .header("Authorization", format!("Bearer {}", API_KEY))
+        .post(format!("{}/images/generations", cfg.base_url))
+        .header("Authorization", format!("Bearer {}", cfg.api_key))
         .json(&body)
         .send()
         .await
@@ -96,7 +164,19 @@ async fn generate_image(
         return Err(classify_error(Some(status.as_u16()), &text));
     }
 
-    parse_image_response(&text)
+    let result = parse_image_response(&text)?;
+
+    if let Some(ref dir) = cfg.gallery_dir {
+        let params = gallery::GalleryParams {
+            ratio,
+            quality: quality.clone(),
+            format: output_format.clone(),
+            moderation: moderation.clone(),
+        };
+        let _ = auto_save_to_gallery(dir, &result, &prompt, "generate", &params);
+    }
+
+    Ok(result)
 }
 
 #[tauri::command]
@@ -113,12 +193,16 @@ async fn edit_image(
     if images.is_empty() {
         return Err("请至少上传一张图片".into());
     }
+    let cfg = config::read_config()?;
+    if cfg.api_key.is_empty() {
+        return Err("请先配置 API Key".into());
+    }
     let client = http_client()?;
 
     let fmt = output_format;
     let mut form = multipart::Form::new()
-        .text("model", "gpt-image-2")
-        .text("prompt", prompt)
+        .text("model", cfg.model.clone())
+        .text("prompt", prompt.clone())
         .text("response_format", "b64_json")
         .text("output_format", fmt.clone());
 
@@ -151,8 +235,8 @@ async fn edit_image(
     }
 
     let resp = client
-        .post(format!("{}/images/edits", BASE_URL))
-        .header("Authorization", format!("Bearer {}", API_KEY))
+        .post(format!("{}/images/edits", cfg.base_url))
+        .header("Authorization", format!("Bearer {}", cfg.api_key))
         .multipart(form)
         .send()
         .await
@@ -164,7 +248,19 @@ async fn edit_image(
         return Err(classify_error(Some(status.as_u16()), &text));
     }
 
-    parse_image_response(&text)
+    let result = parse_image_response(&text)?;
+
+    if let Some(ref dir) = cfg.gallery_dir {
+        let params = gallery::GalleryParams {
+            ratio,
+            quality: quality.clone(),
+            format: fmt.clone(),
+            moderation: moderation.clone(),
+        };
+        let _ = auto_save_to_gallery(dir, &result, &prompt, "edit", &params);
+    }
+
+    Ok(result)
 }
 
 fn parse_image_response(text: &str) -> Result<ImageResult, String> {
@@ -197,7 +293,11 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .invoke_handler(tauri::generate_handler![generate_image, edit_image])
+        .invoke_handler(tauri::generate_handler![
+            generate_image, edit_image,
+            get_config, save_config, has_config,
+            get_history, delete_history_item, set_gallery_dir
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
