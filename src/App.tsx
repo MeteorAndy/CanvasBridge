@@ -1,7 +1,8 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
+import Settings from "./Settings";
 
 type Tab = "generate" | "edit";
 interface ImageResult {
@@ -42,6 +43,8 @@ function shortText(text: string, max = 80) {
 }
 
 export default function App() {
+  const [configReady, setConfigReady] = useState<boolean | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
   const [tab, setTab] = useState<Tab>("generate");
   const [prompt, setPrompt] = useState("");
   const [ratio, setRatio] = useState(0);
@@ -72,6 +75,10 @@ export default function App() {
     const next = Math.min(el.scrollHeight, max);
     el.style.height = next + "px";
     el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+  }, []);
+
+  useEffect(() => {
+    invoke<boolean>("has_config").then(setConfigReady);
   }, []);
 
   function appendLog(level: LogEntry["level"], message: string) {
@@ -205,11 +212,20 @@ export default function App() {
   );
 
   return (
+    <>
+    {configReady === null && null}
+    {configReady === false && (
+      <Settings isSetup={true} onClose={() => {}} onSaved={() => setConfigReady(true)} />
+    )}
+    {configReady && (
     <div className="workspace">
       {/* LEFT SIDEBAR */}
       <div className="sidebar">
         <div className="sidebar-header">
-          <h1>GPT Image 2</h1>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <h1>GPT Image 2</h1>
+            <button className="gear-btn" onClick={() => setShowSettings(true)}>⚙</button>
+          </div>
           <div className="tabs">
             <button className={tab === "generate" ? "active" : ""}
               onClick={() => { setTab("generate"); setError(""); }}>
@@ -358,6 +374,9 @@ export default function App() {
           </div>
         )}
       </div>
+      {showSettings && <Settings isSetup={false} onClose={() => setShowSettings(false)} onSaved={() => setShowSettings(false)} />}
     </div>
+    )}
+    </>
   );
 }
