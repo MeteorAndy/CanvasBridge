@@ -48,6 +48,7 @@ fn classify_error(status: Option<u16>, body: &str) -> String {
 pub struct ImageResult {
     pub base64: String,
     pub revised_prompt: Option<String>,
+    pub gallery_warning: Option<String>,
 }
 
 #[tauri::command]
@@ -113,6 +114,7 @@ fn auto_save_to_gallery(
         mode: mode.to_string(),
         params: params.clone(),
         created_at: chrono::Utc::now().to_rfc3339(),
+        favorite: false,
     });
     gallery::write_index(dir, &index)
 }
@@ -164,17 +166,20 @@ async fn generate_image(
         return Err(classify_error(Some(status.as_u16()), &text));
     }
 
-    let result = parse_image_response(&text)?;
+    let mut result = parse_image_response(&text)?;
 
-    if let Some(ref dir) = cfg.gallery_dir {
-        let params = gallery::GalleryParams {
-            ratio,
-            quality: quality.clone(),
-            format: output_format.clone(),
-            moderation: moderation.clone(),
-        };
-        let _ = auto_save_to_gallery(dir, &result, &prompt, "generate", &params);
-    }
+    result.gallery_warning = match cfg.gallery_dir {
+        Some(ref dir) => {
+            let params = gallery::GalleryParams {
+                ratio,
+                quality: quality.clone(),
+                format: output_format.clone(),
+                moderation: moderation.clone(),
+            };
+            auto_save_to_gallery(dir, &result, &prompt, "generate", &params).err()
+        }
+        None => Some("图库目录未设置，图片未保存到图库".into()),
+    };
 
     Ok(result)
 }
@@ -248,17 +253,20 @@ async fn edit_image(
         return Err(classify_error(Some(status.as_u16()), &text));
     }
 
-    let result = parse_image_response(&text)?;
+    let mut result = parse_image_response(&text)?;
 
-    if let Some(ref dir) = cfg.gallery_dir {
-        let params = gallery::GalleryParams {
-            ratio,
-            quality: quality.clone(),
-            format: fmt.clone(),
-            moderation: moderation.clone(),
-        };
-        let _ = auto_save_to_gallery(dir, &result, &prompt, "edit", &params);
-    }
+    result.gallery_warning = match cfg.gallery_dir {
+        Some(ref dir) => {
+            let params = gallery::GalleryParams {
+                ratio,
+                quality: quality.clone(),
+                format: fmt.clone(),
+                moderation: moderation.clone(),
+            };
+            auto_save_to_gallery(dir, &result, &prompt, "edit", &params).err()
+        }
+        None => Some("图库目录未设置，图片未保存到图库".into()),
+    };
 
     Ok(result)
 }
@@ -275,6 +283,7 @@ fn parse_image_response(text: &str) -> Result<ImageResult, String> {
     Ok(ImageResult {
         base64: b64.to_string(),
         revised_prompt: revised,
+        gallery_warning: None,
     })
 }
 
