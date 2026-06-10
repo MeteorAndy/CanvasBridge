@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub api_key: String,
@@ -12,6 +12,17 @@ pub struct AppConfig {
     pub model: String,
     #[serde(default)]
     pub gallery_dir: Option<String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            api_key: String::new(),
+            base_url: default_base_url(),
+            model: default_model(),
+            gallery_dir: None,
+        }
+    }
 }
 
 fn default_base_url() -> String {
@@ -24,9 +35,9 @@ fn default_model() -> String {
 
 fn config_path() -> Result<PathBuf, String> {
     let dir = dirs::config_dir()
-        .ok_or("无法获取配置目录")?
+        .ok_or("Unable to locate config directory")?
         .join("com.gptimage2.app");
-    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create config directory: {e}"))?;
     Ok(dir.join("config.json"))
 }
 
@@ -35,15 +46,21 @@ pub fn read_config() -> Result<AppConfig, String> {
     if !path.exists() {
         return Ok(AppConfig::default());
     }
-    let data = fs::read_to_string(&path).map_err(|e| format!("读取配置失败: {e}"))?;
-    serde_json::from_str(&data).map_err(|e| format!("解析配置失败: {e}"))
+
+    let data = fs::read_to_string(&path).map_err(|e| format!("Failed to read config: {e}"))?;
+    let data = data.trim_start_matches('\u{feff}');
+    if data.trim().is_empty() {
+        return Ok(AppConfig::default());
+    }
+
+    serde_json::from_str(data).map_err(|e| format!("Failed to parse config: {e}"))
 }
 
 pub fn write_config(config: &AppConfig) -> Result<(), String> {
     let path = config_path()?;
     let data =
-        serde_json::to_string_pretty(config).map_err(|e| format!("序列化失败: {e}"))?;
-    fs::write(&path, data).map_err(|e| format!("写入配置失败: {e}"))
+        serde_json::to_string_pretty(config).map_err(|e| format!("Failed to serialize config: {e}"))?;
+    fs::write(&path, data).map_err(|e| format!("Failed to write config: {e}"))
 }
 
 pub fn has_api_key() -> Result<bool, String> {

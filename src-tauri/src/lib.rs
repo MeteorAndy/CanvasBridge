@@ -58,7 +58,7 @@ async fn get_config() -> Result<config::AppConfig, String> {
 
 #[tauri::command]
 async fn save_config(api_key: String, base_url: String, model: String) -> Result<(), String> {
-    let mut cfg = config::read_config()?;
+    let mut cfg = config::read_config().unwrap_or_default();
     cfg.api_key = api_key;
     cfg.base_url = base_url;
     cfg.model = model;

@@ -88,7 +88,9 @@ export default function App() {
   });
 
   useEffect(() => {
-    invoke<boolean>("has_config").then(setConfigReady);
+    invoke<boolean>("has_config")
+      .then(setConfigReady)
+      .catch(() => setConfigReady(false));
     invoke<{ gallery_dir: string | null }>("get_config").then(cfg => {
       setGalleryDir(cfg.gallery_dir);
     }).catch(() => {});
