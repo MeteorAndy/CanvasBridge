@@ -8,6 +8,7 @@ import GalleryFilters from "./GalleryFilters";
 import type { FilterState } from "./Gallery";
 
 type Tab = "generate" | "edit" | "gallery";
+type ImageMode = "generate" | "edit";
 interface ImageResult {
   base64: string;
   revised_prompt: string | null;
@@ -27,6 +28,10 @@ function b64ToBytes(b64: string): Uint8Array {
 }
 
 const RATIO_LABELS = ["Auto", "1:1", "3:2", "2:3", "16:9", "9:16"];
+
+function createEmptyEditImages(): (string | null)[] {
+  return [null, null, null, null];
+}
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -57,13 +62,15 @@ export default function App() {
   const [outputCompression, setOutputCompression] = useState(0);
   const [moderation, setModeration] = useState("auto");
   const [loading, setLoading] = useState(false);
+  const [loadingMode, setLoadingMode] = useState<ImageMode | null>(null);
   const [loadingText, setLoadingText] = useState("");
   const [error, setError] = useState("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [logsExpanded, setLogsExpanded] = useState(false);
   const [result, setResult] = useState<ImageResult | null>(null);
+  const [resultFormat, setResultFormat] = useState("png");
 
-  const [editImages, setEditImages] = useState<(string | null)[]>([null, null, null, null]);
+  const [editImages, setEditImages] = useState<(string | null)[]>(createEmptyEditImages);
   const [editPrompt, setEditPrompt] = useState("");
   const [editRatio, setEditRatio] = useState(0);
   const [editQuality, setEditQuality] = useState("auto");
@@ -102,11 +109,37 @@ export default function App() {
 
   function clearLogs() { setLogs([]); }
 
+  function switchTab(nextTab: Tab) {
+    if (loading) return;
+    setTab(nextTab);
+    setError("");
+    setResult(null);
+  }
+
+  function openEditWithImage(imageBase64: string) {
+    if (loading) return;
+    setEditImages([imageBase64, null, null, null]);
+    setError("");
+    setResult(null);
+    setTab("edit");
+  }
+
+  function openGenerateWithPrompt(nextPrompt: string) {
+    if (loading) return;
+    setPrompt(nextPrompt);
+    setError("");
+    setResult(null);
+    setTab("generate");
+  }
+
   async function handleGenerate() {
+    if (tab !== "generate") return;
     if (!prompt.trim()) return;
     const startedAt = performance.now();
     appendLog("info", `生成 | ${shortText(prompt)} | ${RATIO_LABELS[ratio]} | ${quality}`);
     setLoading(true);
+    setLoadingMode("generate");
+    setResultFormat(outputFormat);
     setLoadingText("正在生成图片，通常需要几十秒...");
     setError("");
     setResult(null);
@@ -128,17 +161,21 @@ export default function App() {
       appendLog("error", msg);
     } finally {
       setLoading(false);
+      setLoadingMode(null);
       setLoadingText("");
     }
   }
 
   async function handleEdit() {
+    if (tab !== "edit") return;
     const imgs = editImages.filter((x): x is string => x !== null);
     if (imgs.length === 0) { setError("请至少上传一张图片"); return; }
     if (!editPrompt.trim()) { setError("请输入编辑描述"); return; }
     const startedAt = performance.now();
     appendLog("info", `编辑 | ${imgs.length}张 | ${shortText(editPrompt)}`);
     setLoading(true);
+    setLoadingMode("edit");
+    setResultFormat(editOutputFormat);
     setLoadingText("正在编辑图片，请耐心等待...");
     setError("");
     setResult(null);
@@ -163,6 +200,7 @@ export default function App() {
       appendLog("error", msg);
     } finally {
       setLoading(false);
+      setLoadingMode(null);
       setLoadingText("");
     }
   }
@@ -190,7 +228,7 @@ export default function App() {
     try {
       const path = await save({
         defaultPath: makeFileName(),
-        filters: [{ name: "Image", extensions: [outputFormat === "jpeg" ? "jpg" : "png"] }],
+        filters: [{ name: "Image", extensions: [resultFormat === "jpeg" ? "jpg" : "png"] }],
       });
       if (path) {
         await writeFile(path, b64ToBytes(result.base64));
@@ -238,6 +276,8 @@ export default function App() {
     </>
   );
 
+  const hasEditImage = editImages.some(Boolean);
+
   return (
     <>
     {configReady === null && null}
@@ -257,15 +297,18 @@ export default function App() {
           </div>
           <div className="tabs">
             <button className={tab === "generate" ? "active" : ""}
-              onClick={() => { setTab("generate"); setError(""); }}>
+              disabled={loading}
+              onClick={() => switchTab("generate")}>
               生成
             </button>
             <button className={tab === "edit" ? "active" : ""}
-              onClick={() => { setTab("edit"); setError(""); }}>
+              disabled={loading}
+              onClick={() => switchTab("edit")}>
               编辑
             </button>
             <button className={tab === "gallery" ? "active" : ""}
-              onClick={() => { setTab("gallery"); setError(""); }}>
+              disabled={loading}
+              onClick={() => switchTab("gallery")}>
               图库
             </button>
           </div>
@@ -294,7 +337,7 @@ export default function App() {
               </div>
               <button className="primary" onClick={handleGenerate}
                 disabled={loading || !prompt.trim()}>
-                {loading ? "生成中..." : "生成图片"}
+                {loadingMode === "generate" ? "生成中..." : "生成图片"}
               </button>
             </div>
           )}
@@ -344,8 +387,8 @@ export default function App() {
                 value={editPrompt} onChange={(e) => { setEditPrompt(e.target.value); autoResize(e.target); }}
                 ref={(el) => { if (el) autoResize(el); }} />
               <button className="primary" onClick={handleEdit}
-                disabled={loading || !editPrompt.trim()}>
-                {loading ? "编辑中..." : "编辑图片"}
+                disabled={loading || !editPrompt.trim() || !hasEditImage}>
+                {loadingMode === "edit" ? "编辑中..." : "编辑图片"}
               </button>
             </div>
           )}
@@ -393,12 +436,10 @@ export default function App() {
             galleryDir={galleryDir}
             filters={galleryFilters}
             onEditWith={(imageBase64) => {
-              setEditImages([imageBase64, null, null, null]);
-              setTab("edit");
+              openEditWithImage(imageBase64);
             }}
             onGenerateVariant={(p) => {
-              setPrompt(p);
-              setTab("generate");
+              openGenerateWithPrompt(p);
             }}
           />
         ) : (
@@ -421,7 +462,7 @@ export default function App() {
 
             {!loading && result && (
               <div className="result">
-                <img src={`data:image/${outputFormat};base64,${result.base64}`} alt="生成结果" />
+                <img src={`data:image/${resultFormat};base64,${result.base64}`} alt="生成结果" />
                 <div className="result-actions">
                   <button className="download-btn" onClick={handleDownload}>下载图片</button>
                 </div>
