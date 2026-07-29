@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { HistoryItem } from "./Gallery";
+import { RATIO_LABELS } from "./Gallery";
 
 interface Props {
   item: HistoryItem;
@@ -9,10 +10,6 @@ interface Props {
   onOpen: (item: HistoryItem) => void;
   onLoadThumb: (item: HistoryItem) => void;
 }
-
-const RATIO_LABELS: Record<number, string> = {
-  1: "1:1", 2: "3:2", 3: "2:3", 4: "16:9", 5: "9:16",
-};
 
 export default function GalleryCard({ item, thumb, isSelected, onSelect, onOpen, onLoadThumb }: Props) {
   const ref = useRef<HTMLDivElement>(null);
@@ -68,7 +65,7 @@ export default function GalleryCard({ item, thumb, isSelected, onSelect, onOpen,
         <div className="gallery-card-tags">
           <span className="tag tag-mode">{item.mode === "generate" ? "生成" : "编辑"}</span>
           {item.params.ratio > 0 && (
-            <span className="tag tag-ratio">{RATIO_LABELS[item.params.ratio] || "auto"}</span>
+            <span className="tag tag-ratio">{RATIO_LABELS[item.params.ratio]}</span>
           )}
         </div>
       </div>

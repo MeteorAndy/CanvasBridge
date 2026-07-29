@@ -5,6 +5,7 @@ import { writeFile } from "@tauri-apps/plugin-fs";
 import Settings from "./Settings";
 import Gallery from "./Gallery";
 import GalleryFilters from "./GalleryFilters";
+import { RATIO_LABELS } from "./Gallery";
 import type { FilterState } from "./Gallery";
 
 type Tab = "generate" | "edit" | "gallery";
@@ -26,8 +27,6 @@ function b64ToBytes(b64: string): Uint8Array {
   for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
   return arr;
 }
-
-const RATIO_LABELS = ["Auto", "1:1", "3:2", "2:3", "16:9", "9:16"];
 
 function createEmptyEditImages(): (string | null)[] {
   return [null, null, null, null];

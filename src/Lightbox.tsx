@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import type { HistoryItem } from "./Gallery";
+import { RATIO_LABELS } from "./Gallery";
 
 interface Props {
   items: HistoryItem[];
@@ -16,10 +17,6 @@ interface Props {
   onEditWith: (imageBase64: string) => void;
   onGenerateVariant: (prompt: string) => void;
 }
-
-const RATIO_LABELS: Record<number, string> = {
-  1: "1:1", 2: "3:2", 3: "2:3", 4: "16:9", 5: "9:16",
-};
 
 export default function Lightbox({
   items, currentIndex, thumbs, galleryDir,

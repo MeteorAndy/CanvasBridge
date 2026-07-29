@@ -26,6 +26,13 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Read config and return the configured gallery dir, or an error if unset.
+fn gallery_dir() -> Result<String, String> {
+    config::read_config()?
+        .gallery_dir
+        .ok_or_else(|| "图库目录未设置".into())
+}
+
 fn classify_error(status: Option<u16>, body: &str) -> String {
     if status == Some(524) {
         return "提示词被拦截（HTTP 524），请修改后重试".into();
@@ -81,8 +88,7 @@ async fn get_history() -> Result<Vec<gallery::HistoryItem>, String> {
 
 #[tauri::command]
 async fn delete_history_item(id: String) -> Result<(), String> {
-    let cfg = config::read_config()?;
-    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    let dir = gallery_dir()?;
     gallery::delete_item(&dir, &id)
 }
 
@@ -95,22 +101,19 @@ async fn set_gallery_dir(path: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn gallery_toggle_favorite(id: String) -> Result<bool, String> {
-    let cfg = config::read_config()?;
-    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    let dir = gallery_dir()?;
     gallery::toggle_favorite(&dir, &id)
 }
 
 #[tauri::command]
 async fn gallery_delete_batch(ids: Vec<String>) -> Result<u32, String> {
-    let cfg = config::read_config()?;
-    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    let dir = gallery_dir()?;
     gallery::delete_batch(&dir, &ids)
 }
 
 #[tauri::command]
 async fn gallery_open_in_explorer(id: String) -> Result<(), String> {
-    let cfg = config::read_config()?;
-    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    let dir = gallery_dir()?;
     let index = gallery::read_index(&dir)?;
     let item = index.items.iter().find(|i| i.id == id)
         .ok_or("未找到项目")?;
@@ -120,8 +123,7 @@ async fn gallery_open_in_explorer(id: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn gallery_copy_to_clipboard(id: String) -> Result<(), String> {
-    let cfg = config::read_config()?;
-    let dir = cfg.gallery_dir.ok_or("图库目录未设置")?;
+    let dir = gallery_dir()?;
     let index = gallery::read_index(&dir)?;
     let item = index.items.iter().find(|i| i.id == id)
         .ok_or("未找到项目")?;

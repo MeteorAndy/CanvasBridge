@@ -37,6 +37,17 @@ export interface DateGroup {
   items: HistoryItem[];
 }
 
+/** Shared ratio-id → label map. 0 = Auto (slider default); 1-5 are fixed ratios.
+ *  Used by App (generate/edit sliders) and GalleryCard/Lightbox (display). */
+export const RATIO_LABELS: Record<number, string> = {
+  0: "Auto",
+  1: "1:1",
+  2: "3:2",
+  3: "2:3",
+  4: "16:9",
+  5: "9:16",
+};
+
 interface Props {
   galleryDir: string | null;
   filters: FilterState;
