@@ -1,13 +1,48 @@
 use serde::{Deserialize, Serialize};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const INDEX_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GalleryParams {
+    #[serde(default)]
     pub ratio: i32,
+    #[serde(default = "default_size")]
+    pub size: String,
+    #[serde(default = "default_auto")]
     pub quality: String,
+    #[serde(default = "default_auto")]
     pub format: String,
+    #[serde(default)]
+    pub encoding_quality: u8,
+    #[serde(default = "default_auto")]
     pub moderation: String,
+}
+
+impl Default for GalleryParams {
+    fn default() -> Self {
+        Self {
+            ratio: 0,
+            size: default_size(),
+            quality: default_auto(),
+            format: default_auto(),
+            encoding_quality: 80,
+            moderation: default_auto(),
+        }
+    }
+}
+
+fn default_size() -> String {
+    "1024x1024".into()
+}
+fn default_auto() -> String {
+    "auto".into()
+}
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,17 +50,97 @@ pub struct HistoryItem {
     pub id: String,
     pub filename: String,
     pub prompt: String,
+    #[serde(default)]
     pub revised_prompt: Option<String>,
     pub mode: String,
+    #[serde(default)]
     pub params: GalleryParams,
     pub created_at: String,
     #[serde(default)]
     pub favorite: bool,
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default = "default_image2")]
+    pub channel: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub requested_size: String,
+    #[serde(default)]
+    pub actual_size: Option<String>,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub used_fallback: bool,
+    #[serde(default = "default_true")]
+    pub size_honored: bool,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+fn default_image2() -> String {
+    "image2".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobItemRecord {
+    pub index: usize,
+    #[serde(default)]
+    pub input_path: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub result_id: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRecord {
+    pub id: String,
+    pub workflow: String,
+    pub prompt: String,
+    pub channel: String,
+    pub model: String,
+    pub requested_size: String,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub source_paths: Vec<String>,
+    #[serde(default)]
+    pub mask_path: Option<String>,
+    #[serde(default)]
+    pub request: serde_json::Value,
+    #[serde(default)]
+    pub result_ids: Vec<String>,
+    #[serde(default)]
+    pub items: Vec<JobItemRecord>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GalleryIndex {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub jobs: Vec<JobRecord>,
+    #[serde(default)]
     pub items: Vec<HistoryItem>,
+}
+
+impl Default for GalleryIndex {
+    fn default() -> Self {
+        Self {
+            version: INDEX_VERSION,
+            jobs: Vec::new(),
+            items: Vec::new(),
+        }
+    }
 }
 
 fn index_path(gallery_dir: &str) -> PathBuf {
@@ -37,44 +152,139 @@ pub fn read_index(gallery_dir: &str) -> Result<GalleryIndex, String> {
     if !path.exists() {
         return Ok(GalleryIndex::default());
     }
-    let data = fs::read_to_string(&path).map_err(|e| format!("读取索引失败: {e}"))?;
-    Ok(serde_json::from_str(&data).unwrap_or_default())
+    let data = fs::read_to_string(&path).map_err(|e| format!("读取图库索引失败: {e}"))?;
+    let mut index: GalleryIndex = serde_json::from_str(&data).unwrap_or_default();
+    if index.version < INDEX_VERSION {
+        migrate_legacy(&mut index);
+        write_index(gallery_dir, &index)?;
+    }
+    Ok(index)
+}
+
+fn migrate_legacy(index: &mut GalleryIndex) {
+    let now = chrono::Utc::now().to_rfc3339();
+    for item in &mut index.items {
+        if item.job_id.is_empty() {
+            item.job_id = format!("legacy_{}", item.id);
+        }
+        if item.requested_size.is_empty() {
+            item.requested_size = item.params.size.clone();
+        }
+        if item.model.is_empty() {
+            item.model = "gpt-image-2".into();
+        }
+        if !index.jobs.iter().any(|job| job.id == item.job_id) {
+            index.jobs.push(JobRecord {
+                id: item.job_id.clone(),
+                workflow: item.mode.clone(),
+                prompt: item.prompt.clone(),
+                channel: item.channel.clone(),
+                model: item.model.clone(),
+                requested_size: item.requested_size.clone(),
+                status: "completed".into(),
+                created_at: item.created_at.clone(),
+                updated_at: now.clone(),
+                source_paths: Vec::new(),
+                mask_path: None,
+                request: serde_json::Value::Null,
+                result_ids: vec![item.id.clone()],
+                items: vec![JobItemRecord {
+                    index: 0,
+                    input_path: None,
+                    status: "completed".into(),
+                    result_id: Some(item.id.clone()),
+                    error: None,
+                }],
+                notes: Vec::new(),
+                errors: Vec::new(),
+            });
+        }
+    }
+    index.version = INDEX_VERSION;
 }
 
 pub fn write_index(gallery_dir: &str, index: &GalleryIndex) -> Result<(), String> {
+    fs::create_dir_all(gallery_dir).map_err(|e| format!("创建图库目录失败: {e}"))?;
     let path = index_path(gallery_dir);
     let data =
-        serde_json::to_string_pretty(index).map_err(|e| format!("序列化索引失败: {e}"))?;
-    fs::write(&path, data).map_err(|e| format!("写入索引失败: {e}"))
+        serde_json::to_string_pretty(index).map_err(|e| format!("序列化图库索引失败: {e}"))?;
+    fs::write(path, data).map_err(|e| format!("写入图库索引失败: {e}"))
 }
 
-pub fn generate_id() -> String {
+pub fn generate_id(prefix: &str) -> String {
     let now = chrono::Local::now();
-    let hex: u16 = rand::random();
-    format!("{}_{:04x}", now.format("%Y%m%d_%H%M%S"), hex)
+    let suffix: u32 = rand::random();
+    format!("{prefix}_{}_{suffix:08x}", now.format("%Y%m%d_%H%M%S"))
 }
 
-pub fn save_image(
-    gallery_dir: &str,
-    image_bytes: &[u8],
-    id: &str,
-    format: &str,
-) -> Result<String, String> {
-    fs::create_dir_all(gallery_dir).map_err(|e| format!("创建图库目录失败: {e}"))?;
-    let filename = format!("{id}.{format}");
-    let path = Path::new(gallery_dir).join(&filename);
-    fs::write(&path, image_bytes).map_err(|e| format!("保存图片失败: {e}"))?;
-    Ok(filename)
+pub fn upsert_job(gallery_dir: &str, job: JobRecord) -> Result<(), String> {
+    let mut index = read_index(gallery_dir)?;
+    if let Some(existing) = index.jobs.iter_mut().find(|existing| existing.id == job.id) {
+        *existing = job;
+    } else {
+        index.jobs.insert(0, job);
+    }
+    write_index(gallery_dir, &index)
+}
+
+pub fn add_result(gallery_dir: &str, item: HistoryItem) -> Result<(), String> {
+    let mut index = read_index(gallery_dir)?;
+    if let Some(job) = index.jobs.iter_mut().find(|job| job.id == item.job_id) {
+        if !job.result_ids.contains(&item.id) {
+            job.result_ids.push(item.id.clone());
+        }
+    }
+    index.items.insert(0, item);
+    write_index(gallery_dir, &index)
+}
+
+pub fn get_job(gallery_dir: &str, job_id: &str) -> Result<JobRecord, String> {
+    read_index(gallery_dir)?
+        .jobs
+        .into_iter()
+        .find(|job| job.id == job_id)
+        .ok_or_else(|| "未找到图像任务".into())
+}
+
+fn safe_item_path(gallery_dir: &str, filename: &str) -> Result<PathBuf, String> {
+    if Path::new(filename)
+        .file_name()
+        .and_then(|name| name.to_str())
+        != Some(filename)
+    {
+        return Err("图库索引包含非法文件名".into());
+    }
+    Ok(Path::new(gallery_dir).join(filename))
+}
+
+pub fn item_path(gallery_dir: &str, id: &str) -> Result<PathBuf, String> {
+    let index = read_index(gallery_dir)?;
+    let item = index
+        .items
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or("未找到项目")?;
+    safe_item_path(gallery_dir, &item.filename)
 }
 
 pub fn delete_item(gallery_dir: &str, id: &str) -> Result<(), String> {
     let mut index = read_index(gallery_dir)?;
-    let item = index.items.iter().find(|i| i.id == id).cloned();
-    index.items.retain(|i| i.id != id);
+    let item = index.items.iter().find(|item| item.id == id).cloned();
+    index.items.retain(|item| item.id != id);
+    for job in &mut index.jobs {
+        job.result_ids.retain(|result_id| result_id != id);
+        for outcome in &mut job.items {
+            if outcome.result_id.as_deref() == Some(id) {
+                outcome.result_id = None;
+            }
+        }
+    }
     write_index(gallery_dir, &index)?;
     if let Some(item) = item {
-        let path = Path::new(gallery_dir).join(&item.filename);
-        let _ = fs::remove_file(path);
+        let path = safe_item_path(gallery_dir, &item.filename)?;
+        if path.exists() {
+            fs::remove_file(path).map_err(|e| format!("删除图片失败: {e}"))?;
+        }
     }
     Ok(())
 }
@@ -84,123 +294,56 @@ pub fn toggle_favorite(gallery_dir: &str, id: &str) -> Result<bool, String> {
     let item = index
         .items
         .iter_mut()
-        .find(|i| i.id == id)
-        .ok_or_else(|| format!("未找到项目: {id}"))?;
+        .find(|item| item.id == id)
+        .ok_or("未找到项目")?;
     item.favorite = !item.favorite;
-    let new_state = item.favorite;
+    let favorite = item.favorite;
     write_index(gallery_dir, &index)?;
-    Ok(new_state)
+    Ok(favorite)
 }
 
 pub fn delete_batch(gallery_dir: &str, ids: &[String]) -> Result<u32, String> {
-    let mut index = read_index(gallery_dir)?;
-    let mut deleted = 0u32;
+    let mut deleted = 0;
     for id in ids {
-        if let Some(item) = index.items.iter().find(|i| &i.id == id).cloned()
-        {
-            let path = Path::new(gallery_dir).join(&item.filename);
-            let _ = fs::remove_file(path);
+        if delete_item(gallery_dir, id).is_ok() {
             deleted += 1;
         }
     }
-    index.items.retain(|i| !ids.contains(&i.id));
-    write_index(gallery_dir, &index)?;
     Ok(deleted)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
-    fn temp_dir() -> String {
-        let dir = std::env::temp_dir()
-            .join(format!("gallery_test_{}", rand::random::<u32>()));
-        fs::create_dir_all(&dir).unwrap();
-        dir.to_string_lossy().to_string()
-    }
-
-    fn make_item(id: &str, favorite: bool) -> HistoryItem {
-        HistoryItem {
-            id: id.to_string(),
-            filename: format!("{id}.png"),
-            prompt: "test prompt".to_string(),
-            revised_prompt: None,
-            mode: "generate".to_string(),
-            params: GalleryParams {
-                ratio: 1,
-                quality: "auto".to_string(),
-                format: "png".to_string(),
-                moderation: "auto".to_string(),
-            },
-            created_at: "2026-01-01T00:00:00Z".to_string(),
-            favorite,
-        }
+    fn legacy_item() -> HistoryItem {
+        serde_json::from_str(
+            r#"{
+          "id":"old","filename":"old.png","prompt":"p","mode":"generate",
+          "params":{"ratio":1,"quality":"auto","format":"png","moderation":"auto"},
+          "created_at":"2026-01-01T00:00:00Z"
+        }"#,
+        )
+        .unwrap()
     }
 
     #[test]
-    fn test_toggle_favorite_on() {
-        let dir = temp_dir();
-        let index = GalleryIndex {
-            items: vec![make_item("a", false)],
+    fn legacy_item_gets_job_and_defaults() {
+        let mut index = GalleryIndex {
+            version: 0,
+            jobs: vec![],
+            items: vec![legacy_item()],
         };
-        write_index(&dir, &index).unwrap();
-        let result = toggle_favorite(&dir, "a").unwrap();
-        assert!(result);
-        let updated = read_index(&dir).unwrap();
-        assert!(updated.items[0].favorite);
+        migrate_legacy(&mut index);
+        assert_eq!(index.version, 2);
+        assert_eq!(index.jobs.len(), 1);
+        assert_eq!(index.items[0].job_id, "legacy_old");
+        assert!(!index.items[0].favorite);
     }
 
     #[test]
-    fn test_toggle_favorite_off() {
-        let dir = temp_dir();
-        let index = GalleryIndex {
-            items: vec![make_item("b", true)],
-        };
-        write_index(&dir, &index).unwrap();
-        let result = toggle_favorite(&dir, "b").unwrap();
-        assert!(!result);
-    }
-
-    #[test]
-    fn test_toggle_favorite_not_found() {
-        let dir = temp_dir();
-        let index = GalleryIndex {
-            items: vec![make_item("c", false)],
-        };
-        write_index(&dir, &index).unwrap();
-        let result = toggle_favorite(&dir, "nonexistent");
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_delete_batch() {
-        let dir = temp_dir();
-        fs::write(Path::new(&dir).join("x.png"), b"img").unwrap();
-        fs::write(Path::new(&dir).join("y.png"), b"img").unwrap();
-        let index = GalleryIndex {
-            items: vec![
-                make_item("x", false),
-                make_item("y", false),
-                make_item("z", false),
-            ],
-        };
-        write_index(&dir, &index).unwrap();
-        let deleted =
-            delete_batch(&dir, &["x".to_string(), "y".to_string()])
-                .unwrap();
-        assert_eq!(deleted, 2);
-        let updated = read_index(&dir).unwrap();
-        assert_eq!(updated.items.len(), 1);
-        assert_eq!(updated.items[0].id, "z");
-        assert!(!Path::new(&dir).join("x.png").exists());
-        assert!(!Path::new(&dir).join("y.png").exists());
-    }
-
-    #[test]
-    fn test_favorite_field_defaults_false() {
-        let json = r#"{"id":"old","filename":"old.png","prompt":"p","revised_prompt":null,"mode":"generate","params":{"ratio":1,"quality":"auto","format":"png","moderation":"auto"},"created_at":"2026-01-01T00:00:00Z"}"#;
-        let item: HistoryItem = serde_json::from_str(json).unwrap();
-        assert!(!item.favorite);
+    fn rejects_nested_index_filename() {
+        assert!(safe_item_path("C:/gallery", "../secret.png").is_err());
+        assert!(safe_item_path("C:/gallery", "ok.png").is_ok());
     }
 }

@@ -1,9 +1,16 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import {
+  useEffect,
+  useState,
+  useCallback,
+  useRef,
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import type { HistoryItem } from "./Gallery";
-import { RATIO_LABELS } from "./Gallery";
+import { historyItemPath, RATIO_LABELS, type HistoryItem } from "./Gallery";
+import { WORKFLOW_LABELS } from "./imageApi";
 
 interface Props {
   items: HistoryItem[];
@@ -14,9 +21,13 @@ interface Props {
   onNavigate: (index: number) => void;
   onToggleFavorite: (id: string) => void;
   onDelete: (id: string) => void;
-  onEditWith: (imageBase64: string) => void;
+  onEditWith: (imagePath: string) => void;
   onGenerateVariant: (prompt: string) => void;
 }
+
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 8;
+const ZOOM_STEP = 0.25;
 
 export default function Lightbox({
   items, currentIndex, thumbs, galleryDir,
@@ -25,31 +36,123 @@ export default function Lightbox({
 }: Props) {
   const item = items[currentIndex];
   const thumb = item ? thumbs[item.id] : undefined;
-  const [zoomed, setZoomed] = useState(false);
+  const imagePath = item ? historyItemPath(galleryDir, item) : null;
+  const [zoom, setZoom] = useState(1);
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
   const [fullSrc, setFullSrc] = useState<string | null>(null);
+  const imageSrc = fullSrc ?? thumb;
   const contentRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const imageStageRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const zoomRef = useRef(1);
+  const offsetRef = useRef({ x: 0, y: 0 });
+  const didDragRef = useRef(false);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+
+  const resetView = useCallback(() => {
+    zoomRef.current = 1;
+    offsetRef.current = { x: 0, y: 0 };
+    setZoom(1);
+    setOffset(offsetRef.current);
+    setDragging(false);
+    dragRef.current = null;
+    didDragRef.current = false;
+  }, []);
+
+  const clampOffset = useCallback((next: { x: number; y: number }, nextZoom: number) => {
+    const stage = imageStageRef.current;
+    const image = imageRef.current;
+    if (!stage || !image?.clientWidth || !image.clientHeight || nextZoom <= 1) {
+      return { x: 0, y: 0 };
+    }
+
+    const maxX = Math.max(0, (image.clientWidth * nextZoom - stage.clientWidth) / 2);
+    const maxY = Math.max(0, (image.clientHeight * nextZoom - stage.clientHeight) / 2);
+    return {
+      x: Math.max(-maxX, Math.min(maxX, next.x)),
+      y: Math.max(-maxY, Math.min(maxY, next.y)),
+    };
+  }, []);
+
+  const applyZoom = useCallback((next: number) => {
+    const image = imageRef.current;
+    const actualZoom = image?.clientWidth && image.clientHeight
+      ? Math.max(
+          1,
+          image.naturalWidth / image.clientWidth,
+          image.naturalHeight / image.clientHeight,
+        )
+      : 1;
+    const clamped = Math.max(MIN_ZOOM, Math.min(Math.max(MAX_ZOOM, actualZoom), next));
+    const ratio = clamped / zoomRef.current;
+    const nextOffset = clamped <= 1
+      ? { x: 0, y: 0 }
+      : clampOffset({
+          x: offsetRef.current.x * ratio,
+          y: offsetRef.current.y * ratio,
+        }, clamped);
+    zoomRef.current = clamped;
+    offsetRef.current = nextOffset;
+    setZoom(clamped);
+    setOffset(nextOffset);
+  }, [clampOffset]);
+
+  const actualSizeZoom = useCallback(() => {
+    const image = imageRef.current;
+    if (!image?.clientWidth || !image.clientHeight) return 1;
+    return Math.max(
+      1,
+      image.naturalWidth / image.clientWidth,
+      image.naturalHeight / image.clientHeight,
+    );
+  }, []);
 
   useEffect(() => {
-    if (!item) return;
+    if (!imagePath) return;
     let ignore = false;
     let objectUrl: string | null = null;
     setFullSrc(null);
     (async () => {
       try {
-        const bytes = await readFile(`${galleryDir}/${item.filename}`);
+        const bytes = await readFile(imagePath);
         const blob = new Blob([bytes]);
-        objectUrl = URL.createObjectURL(blob);
-        if (!ignore) setFullSrc(objectUrl);
+        const nextUrl = URL.createObjectURL(blob);
+        if (ignore) {
+          URL.revokeObjectURL(nextUrl);
+          return;
+        }
+        objectUrl = nextUrl;
+        setFullSrc(nextUrl);
       } catch {
-        if (!ignore) setFullSrc(thumb || null);
+        if (!ignore) setFullSrc(null);
       }
     })();
     return () => {
       ignore = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [item, galleryDir, thumb]);
+  }, [imagePath]);
+
+  useEffect(() => {
+    const stage = imageStageRef.current;
+    if (!stage || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const next = clampOffset(offsetRef.current, zoomRef.current);
+      if (next.x === offsetRef.current.x && next.y === offsetRef.current.y) return;
+      offsetRef.current = next;
+      setOffset(next);
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [clampOffset, fullSrc, thumb]);
 
   useEffect(() => {
     const previousFocus = document.activeElement as HTMLElement | null;
@@ -60,11 +163,18 @@ export default function Lightbox({
   const handleKey = useCallback((e: KeyboardEvent) => {
     if (e.key === "Escape") onClose();
     else if (e.key === "ArrowLeft" && currentIndex > 0) {
-      setZoomed(false);
       onNavigate(currentIndex - 1);
     } else if (e.key === "ArrowRight" && currentIndex < items.length - 1) {
-      setZoomed(false);
       onNavigate(currentIndex + 1);
+    } else if (e.key === "+" || e.key === "=") {
+      e.preventDefault();
+      applyZoom(zoomRef.current + ZOOM_STEP);
+    } else if (e.key === "-") {
+      e.preventDefault();
+      applyZoom(zoomRef.current - ZOOM_STEP);
+    } else if (e.key === "0") {
+      e.preventDefault();
+      resetView();
     } else if (e.key === "Tab") {
       const focusable = contentRef.current?.querySelectorAll<HTMLElement>(
         'button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])',
@@ -83,7 +193,7 @@ export default function Lightbox({
         first.focus();
       }
     }
-  }, [currentIndex, items.length, onClose, onNavigate]);
+  }, [applyZoom, currentIndex, items.length, onClose, onNavigate, resetView]);
 
   useEffect(() => {
     document.addEventListener("keydown", handleKey);
@@ -94,8 +204,60 @@ export default function Lightbox({
 
   const navigateTo = (index: number) => {
     if (index < 0 || index >= items.length) return;
-    setZoomed(false);
     onNavigate(index);
+  };
+
+  const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    if (event.deltaY === 0) return;
+    event.preventDefault();
+    const factor = Math.exp(-event.deltaY * 0.002);
+    applyZoom(zoomRef.current * factor);
+  };
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    didDragRef.current = false;
+    if (zoomRef.current <= 1) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: offsetRef.current.x,
+      originY: offsetRef.current.y,
+    };
+    setDragging(true);
+  };
+
+  const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    if (Math.abs(event.clientX - drag.startX) > 3 || Math.abs(event.clientY - drag.startY) > 3) {
+      didDragRef.current = true;
+    }
+    const next = clampOffset({
+      x: drag.originX + event.clientX - drag.startX,
+      y: drag.originY + event.clientY - drag.startY,
+    }, zoomRef.current);
+    offsetRef.current = next;
+    setOffset(next);
+  };
+
+  const handlePointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId !== event.pointerId) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    dragRef.current = null;
+    setDragging(false);
+  };
+
+  const handleImageClick = () => {
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      return;
+    }
+    if (zoomRef.current === 1) applyZoom(actualSizeZoom());
+    else resetView();
   };
 
   const handleSaveAs = async () => {
@@ -103,7 +265,7 @@ export default function Lightbox({
     const downloadExt = ext === "jpeg" ? "jpg" : ext;
     const path = await save({ defaultPath: `${item.id}.${downloadExt}`, filters: [{ name: "Image", extensions: [downloadExt] }] });
     if (!path) return;
-    const bytes = await readFile(`${galleryDir}/${item.filename}`);
+    const bytes = await readFile(historyItemPath(galleryDir, item));
     await writeFile(path, bytes);
   };
 
@@ -123,17 +285,9 @@ export default function Lightbox({
     }
   };
 
-  const handleEditWith = async () => {
-    try {
-      const bytes = await readFile(`${galleryDir}/${item.filename}`);
-      const binary = Array.from(new Uint8Array(bytes));
-      const base64 = btoa(binary.map(b => String.fromCharCode(b)).join(""));
-      const dataUrl = `data:image/${item.params.format || "png"};base64,${base64}`;
-      onEditWith(dataUrl);
-      onClose();
-    } catch (e) {
-      alert("读取图片失败: " + String(e));
-    }
+  const handleEditWith = () => {
+    onEditWith(historyItemPath(galleryDir, item));
+    onClose();
   };
 
   const handleVariant = () => {
@@ -173,17 +327,41 @@ export default function Lightbox({
           </button>
         )}
 
-        <div className={`lightbox-image-wrap ${zoomed ? "zoomed" : ""}`}>
-          {fullSrc ? (
-            <button
-              type="button"
-              className="lightbox-image-button"
-              onClick={() => setZoomed(!zoomed)}
-              aria-label={zoomed ? "缩小图片以适应窗口" : "查看图片原始尺寸"}
-              aria-pressed={zoomed}
-            >
-              <img src={fullSrc} alt={item.prompt} className="lightbox-image" />
-            </button>
+        <div className="lightbox-image-wrap">
+          {imageSrc ? (
+            <>
+              <div
+                ref={imageStageRef}
+                className={`lightbox-image-stage ${zoom > 1 ? "pannable" : ""} ${dragging ? "dragging" : ""}`}
+                onWheel={handleWheel}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerEnd}
+                onPointerCancel={handlePointerEnd}
+                onClick={handleImageClick}
+              >
+                <img
+                  ref={imageRef}
+                  src={imageSrc}
+                  alt={item.prompt}
+                  className="lightbox-image"
+                  draggable={false}
+                  onLoad={() => {
+                    const next = clampOffset(offsetRef.current, zoomRef.current);
+                    offsetRef.current = next;
+                    setOffset(next);
+                  }}
+                  style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})` }}
+                />
+              </div>
+              <div className="lightbox-zoom-controls" role="group" aria-label="图片缩放">
+                <button type="button" onClick={() => applyZoom(zoomRef.current - ZOOM_STEP)} disabled={zoom <= MIN_ZOOM} aria-label="缩小" title="缩小">−</button>
+                <button type="button" className="lightbox-fit" onClick={resetView} disabled={zoom === 1 && offset.x === 0 && offset.y === 0}>适应</button>
+                <span aria-live="polite" title="相对于适应窗口尺寸">{Math.round(zoom * 100)}%</span>
+                <button type="button" className="lightbox-actual" onClick={() => applyZoom(actualSizeZoom())} aria-label="按原始尺寸显示" title="原始尺寸">1:1</button>
+                <button type="button" onClick={() => applyZoom(zoomRef.current + ZOOM_STEP)} disabled={zoom >= Math.max(MAX_ZOOM, actualSizeZoom())} aria-label="放大" title="放大">+</button>
+              </div>
+            </>
           ) : (
             <div className="lightbox-loading">加载中...</div>
           )}
@@ -240,10 +418,15 @@ export default function Lightbox({
             <p className="lightbox-meta-revised">修订: {item.revised_prompt}</p>
           )}
           <div className="lightbox-meta-params">
-            <span>{item.mode === "generate" ? "生成" : "编辑"}</span>
+            <span>{WORKFLOW_LABELS[item.mode] ?? item.mode}</span>
+            <span>{item.channel === "image2" ? "Image2" : "Grok"}</span>
+            <span>{item.model}</span>
             {item.params.ratio > 0 && <span>{RATIO_LABELS[item.params.ratio]}</span>}
+            <span>{item.requested_size || item.params.size}</span>
+            {item.actual_size && item.actual_size !== item.requested_size && <span>实际 {item.actual_size}</span>}
             <span>{item.params.quality}</span>
             <span>{item.params.format}</span>
+            {item.used_fallback && <span className="fallback-meta">已降级</span>}
             <span>{new Date(item.created_at).toLocaleString("zh-CN")}</span>
           </div>
         </div>

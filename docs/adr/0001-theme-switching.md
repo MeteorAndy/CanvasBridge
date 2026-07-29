@@ -16,6 +16,9 @@ This interacts with two existing decisions:
   through `invoke`.
 - There is no `localStorage` usage anywhere in the frontend today.
 
+The API-key storage statement above was later superseded by ADR 0010; the theme
+decision remains unchanged.
+
 ## Decision
 
 1. **Persist the theme preference in frontend `localStorage`**, *not* in the

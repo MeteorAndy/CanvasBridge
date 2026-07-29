@@ -1,4 +1,5 @@
 import type { FilterState } from "./Gallery";
+import { WORKFLOW_LABELS, type Workflow } from "./imageApi";
 
 interface Props {
   filters: FilterState;
@@ -48,7 +49,7 @@ export default function GalleryFilters({ filters, onChange }: Props) {
       <div className="filter-group">
         <span className="filter-label">模式</span>
         <div className="filter-segmented" role="group" aria-label="按创作模式筛选">
-          {(["all", "generate", "edit"] as const).map(m => (
+          {(["all", ...Object.keys(WORKFLOW_LABELS)] as ("all" | Workflow)[]).map(m => (
             <button
               type="button"
               key={m}
@@ -56,7 +57,7 @@ export default function GalleryFilters({ filters, onChange }: Props) {
               aria-pressed={filters.mode === m}
               onClick={() => set("mode", m)}
             >
-              {m === "all" ? "全部" : m === "generate" ? "生成" : "编辑"}
+              {m === "all" ? "全部" : WORKFLOW_LABELS[m]}
             </button>
           ))}
         </div>

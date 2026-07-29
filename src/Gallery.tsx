@@ -5,11 +5,14 @@ import { open } from "@tauri-apps/plugin-dialog";
 import GalleryGrid from "./GalleryGrid";
 import Lightbox from "./Lightbox";
 import BatchToolbar from "./BatchToolbar";
+import type { Channel, Workflow } from "./imageApi";
 
 export interface GalleryParams {
   ratio: number;
+  size: string;
   quality: string;
   format: string;
+  encoding_quality: number;
   moderation: string;
 }
 
@@ -18,16 +21,26 @@ export interface HistoryItem {
   filename: string;
   prompt: string;
   revised_prompt: string | null;
-  mode: string;
+  mode: Workflow;
   params: GalleryParams;
   created_at: string;
   favorite: boolean;
+  job_id: string;
+  channel: Channel;
+  model: string;
+  requested_size: string;
+  actual_size: string | null;
+  size_bytes: number;
+  used_fallback: boolean;
+  size_honored: boolean;
+  notes: string[];
+  errors: string[];
 }
 
 export interface FilterState {
   search: string;
   sort: "newest" | "oldest";
-  mode: "all" | "generate" | "edit";
+  mode: "all" | Workflow;
   ratio: "all" | number;
   favOnly: boolean;
 }
@@ -37,8 +50,6 @@ export interface DateGroup {
   items: HistoryItem[];
 }
 
-/** Shared ratio-id → label map. 0 = Auto (slider default); 1-5 are fixed ratios.
- *  Used by App (generate/edit sliders) and GalleryCard/Lightbox (display). */
 export const RATIO_LABELS: Record<number, string> = {
   0: "Auto",
   1: "1:1",
@@ -48,10 +59,15 @@ export const RATIO_LABELS: Record<number, string> = {
   5: "9:16",
 };
 
+export function historyItemPath(galleryDir: string, item: HistoryItem) {
+  const separator = galleryDir.includes("\\") ? "\\" : "/";
+  return `${galleryDir.replace(/[\\/]$/, "")}${separator}${item.filename}`;
+}
+
 interface Props {
   galleryDir: string | null;
   filters: FilterState;
-  onEditWith: (imageBase64: string) => void;
+  onEditWith: (imagePath: string) => void;
   onGenerateVariant: (prompt: string) => void;
   onOpenSettings: () => void;
   onClearFilters: () => void;
@@ -73,15 +89,24 @@ export default function Gallery({
   } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const objectUrls = useRef(new Set<string>());
+  const thumbLoadGeneration = useRef(0);
+  const pendingThumbLoads = useRef(new Map<string, number>());
 
   const releaseObjectUrls = useCallback(() => {
     objectUrls.current.forEach(url => URL.revokeObjectURL(url));
     objectUrls.current.clear();
   }, []);
 
-  useEffect(() => releaseObjectUrls, [releaseObjectUrls]);
+  useEffect(() => () => {
+    thumbLoadGeneration.current += 1;
+    pendingThumbLoads.current.clear();
+    releaseObjectUrls();
+  }, [releaseObjectUrls]);
 
   useEffect(() => {
+    const generation = thumbLoadGeneration.current + 1;
+    thumbLoadGeneration.current = generation;
+    pendingThumbLoads.current.clear();
     let ignore = false;
     if (!galleryDir) {
       releaseObjectUrls();
@@ -100,20 +125,29 @@ export default function Gallery({
         if (ignore) return;
         releaseObjectUrls();
         setItems(list);
-      const newThumbs: Record<string, string> = {};
+        setThumbs({});
+        const newThumbs: Record<string, string> = {};
         await Promise.all(list.slice(0, 50).map(async item => {
+          pendingThumbLoads.current.set(item.id, generation);
           try {
-            const bytes = await readFile(`${galleryDir}/${item.filename}`);
+            const bytes = await readFile(historyItemPath(galleryDir, item));
             const url = URL.createObjectURL(new Blob([bytes]));
-            if (ignore) {
+            if (ignore || generation !== thumbLoadGeneration.current) {
               URL.revokeObjectURL(url);
             } else {
               objectUrls.current.add(url);
               newThumbs[item.id] = url;
             }
           } catch { /* A missing image keeps its placeholder. */ }
+          finally {
+            if (pendingThumbLoads.current.get(item.id) === generation) {
+              pendingThumbLoads.current.delete(item.id);
+            }
+          }
         }));
-        if (!ignore) setThumbs(newThumbs);
+        if (!ignore && generation === thumbLoadGeneration.current) {
+          setThumbs(prev => ({ ...prev, ...newThumbs }));
+        }
       } catch (e) {
         if (!ignore) setLoadError(`加载图库失败：${String(e)}`);
       } finally {
@@ -121,18 +155,36 @@ export default function Gallery({
       }
     })();
 
-    return () => { ignore = true; };
+    return () => {
+      ignore = true;
+      if (thumbLoadGeneration.current === generation) {
+        thumbLoadGeneration.current += 1;
+      }
+      pendingThumbLoads.current.clear();
+    };
   }, [galleryDir, refreshKey, releaseObjectUrls]);
 
   const loadThumb = useCallback(async (item: HistoryItem) => {
-    if (thumbs[item.id] || !galleryDir) return;
+    if (thumbs[item.id] || !galleryDir || pendingThumbLoads.current.has(item.id)) return;
+    const generation = thumbLoadGeneration.current;
+    pendingThumbLoads.current.set(item.id, generation);
     try {
-      const bytes = await readFile(`${galleryDir}/${item.filename}`);
+      const bytes = await readFile(historyItemPath(galleryDir, item));
       const blob = new Blob([bytes]);
       const url = URL.createObjectURL(blob);
+      const cancelled = generation !== thumbLoadGeneration.current;
+      if (cancelled) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       objectUrls.current.add(url);
       setThumbs(prev => ({ ...prev, [item.id]: url }));
     } catch { /* file missing */ }
+    finally {
+      if (pendingThumbLoads.current.get(item.id) === generation) {
+        pendingThumbLoads.current.delete(item.id);
+      }
+    }
   }, [thumbs, galleryDir]);
 
   const filtered = useMemo(() => {
@@ -276,7 +328,7 @@ export default function Gallery({
                   continue;
                 }
                 try {
-                  const bytes = await readFile(`${galleryDir}/${item.filename}`);
+                  const bytes = await readFile(historyItemPath(galleryDir, item));
                   await writeFile(`${dir}/${item.filename}`, bytes);
                   successCount += 1;
                 } catch {
@@ -304,6 +356,7 @@ export default function Gallery({
       )}
       {galleryDir && lightboxIndex !== null && (
         <Lightbox
+          key={filtered[lightboxIndex]?.id ?? lightboxIndex}
           items={filtered}
           currentIndex={lightboxIndex}
           thumbs={thumbs}

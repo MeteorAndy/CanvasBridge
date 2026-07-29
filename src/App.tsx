@@ -1,542 +1,425 @@
-import { useState, useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
-import { writeFile } from "@tauri-apps/plugin-fs";
+import { listen } from "@tauri-apps/api/event";
+import { readFile } from "@tauri-apps/plugin-fs";
 import Settings from "./Settings";
-import Gallery from "./Gallery";
+import Gallery, { type FilterState } from "./Gallery";
 import GalleryFilters from "./GalleryFilters";
-import { RATIO_LABELS } from "./Gallery";
-import type { FilterState } from "./Gallery";
+import InputPicker from "./InputPicker";
+import {
+  SIZE_OPTIONS,
+  WORKFLOW_LABELS,
+  type Channel,
+  type ImageJobRequest,
+  type ImageJobResponse,
+  type JobProgress,
+  type PublicConfig,
+  type SavedResult,
+  type Workflow,
+} from "./imageApi";
 
-type Tab = "generate" | "edit" | "gallery";
-type ImageMode = "generate" | "edit";
-interface ImageResult {
-  base64: string;
-  revised_prompt: string | null;
-  gallery_warning: string | null;
-}
+type Tab = "create" | "gallery";
+
 interface LogEntry {
   time: string;
   level: "info" | "error";
   message: string;
 }
 
-function b64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const arr = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-  return arr;
-}
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result as string);
-    r.onerror = reject;
-    r.readAsDataURL(file);
-  });
-}
-
 function nowTime() {
   return new Date().toLocaleTimeString("zh-CN", { hour12: false });
 }
 
-function shortText(text: string, max = 80) {
-  const trimmed = text.replace(/\s+/g, " ").trim();
-  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}...`;
+function shortText(value: string, max = 72) {
+  const text = value.replace(/\s+/g, " ").trim();
+  return text.length > max ? `${text.slice(0, max)}...` : text;
+}
+
+function ResultImage({ result }: { result: SavedResult }) {
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let ignore = false;
+    let objectUrl: string | null = null;
+    readFile(result.path).then(bytes => {
+      objectUrl = URL.createObjectURL(new Blob([bytes]));
+      if (!ignore) setSrc(objectUrl);
+    }).catch(() => {});
+    return () => {
+      ignore = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [result.path]);
+
+  return src ? <img src={src} alt="生成结果" /> : <span className="result-image-loading" />;
 }
 
 export default function App() {
+  const [config, setConfig] = useState<PublicConfig | null>(null);
   const [configReady, setConfigReady] = useState<boolean | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [tab, setTab] = useState<Tab>("generate");
+  const [tab, setTab] = useState<Tab>("create");
+  const [workflow, setWorkflow] = useState<Workflow>("generate");
+  const [channel, setChannel] = useState<Channel>("image2");
   const [prompt, setPrompt] = useState("");
-  const [ratio, setRatio] = useState(0);
-  const [quality, setQuality] = useState("auto");
-  const [outputFormat, setOutputFormat] = useState("png");
-  const [outputCompression, setOutputCompression] = useState(80);
+  const [inputPaths, setInputPaths] = useState<string[]>([]);
+  const [maskPaths, setMaskPaths] = useState<string[]>([]);
+  const [sizeChoice, setSizeChoice] = useState("auto");
+  const [customSize, setCustomSize] = useState("1024x1024");
+  const [count, setCount] = useState(1);
+  const [model, setModel] = useState("auto");
+  const [modelQuality, setModelQuality] = useState("auto");
+  const [outputFormat, setOutputFormat] = useState<ImageJobRequest["outputFormat"]>("auto");
+  const [encodingQuality, setEncodingQuality] = useState(80);
   const [moderation, setModeration] = useState("auto");
+  const [inputFidelity, setInputFidelity] = useState(false);
+  const [allowFallback, setAllowFallback] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [loadingMode, setLoadingMode] = useState<ImageMode | null>(null);
-  const [loadingText, setLoadingText] = useState("");
+  const [progress, setProgress] = useState<JobProgress | null>(null);
+  const [response, setResponse] = useState<ImageJobResponse | null>(null);
   const [error, setError] = useState("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
-  const [result, setResult] = useState<ImageResult | null>(null);
-  const [resultFormat, setResultFormat] = useState("png");
-  const [resultPrompt, setResultPrompt] = useState("");
-
-  const [editImages, setEditImages] = useState<(string | null)[]>([null, null, null, null]);
-  const [editPrompt, setEditPrompt] = useState("");
-  const [editRatio, setEditRatio] = useState(0);
-  const [editQuality, setEditQuality] = useState("auto");
-  const [editOutputFormat, setEditOutputFormat] = useState("png");
-  const [editOutputCompression, setEditOutputCompression] = useState(80);
-  const [editModeration, setEditModeration] = useState("auto");
-  const [editInputFidelity, setEditInputFidelity] = useState(false);
-
-  const autoResize = useCallback((el: HTMLTextAreaElement | null) => {
-    if (!el) return;
-    el.style.height = "auto";
-    const max = window.innerHeight * 0.5;
-    const next = Math.min(el.scrollHeight, max);
-    el.style.height = next + "px";
-    el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
-  }, []);
-
-  const [galleryDir, setGalleryDir] = useState<string | null>(null);
   const [galleryKey, setGalleryKey] = useState(0);
   const [galleryFilters, setGalleryFilters] = useState<FilterState>({
     search: "", sort: "newest", mode: "all", ratio: "all", favOnly: false,
   });
 
-  useEffect(() => {
-    let ignore = false;
-    invoke<boolean>("has_config")
-      .then(ready => { if (!ignore) setConfigReady(ready); })
-      .catch(() => { if (!ignore) setConfigReady(false); });
-    invoke<{ gallery_dir: string | null }>("get_config").then(cfg => {
-      if (!ignore) setGalleryDir(cfg.gallery_dir);
-    }).catch(() => {});
-    return () => { ignore = true; };
+  const appendLog = useCallback((level: LogEntry["level"], message: string) => {
+    setLogs(previous => [{ time: nowTime(), level, message }, ...previous].slice(0, 100));
   }, []);
 
-  function appendLog(level: LogEntry["level"], message: string) {
-    setLogs((prev) => [{ time: nowTime(), level, message }, ...prev].slice(0, 100));
-  }
+  const fetchConfig = useCallback(async () => {
+    const [ready, loaded] = await Promise.all([
+      invoke<boolean>("has_config"),
+      invoke<PublicConfig>("get_config"),
+    ]);
+    return { ready, loaded };
+  }, []);
 
-  function clearLogs() { setLogs([]); }
+  useEffect(() => {
+    let ignore = false;
+    fetchConfig()
+      .then(({ ready, loaded }) => {
+        if (ignore) return;
+        setConfig(loaded);
+        setAllowFallback(loaded.allow_fallback);
+        setConfigReady(ready);
+      })
+      .catch(error => {
+        if (ignore) return;
+        setConfigReady(false);
+        appendLog("error", `读取配置失败: ${String(error)}`);
+      });
+    return () => { ignore = true; };
+  }, [appendLog, fetchConfig]);
 
-  function switchTab(nextTab: Tab) {
-    setTab(nextTab);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    listen<JobProgress>("image-job-progress", event => {
+      if (!disposed) setProgress(event.payload);
+    }).then(stop => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const autoResize = useCallback((element: HTMLTextAreaElement | null) => {
+    if (!element) return;
+    element.style.height = "auto";
+    const max = window.innerHeight * 0.42;
+    element.style.height = `${Math.min(element.scrollHeight, max)}px`;
+    element.style.overflowY = element.scrollHeight > max ? "auto" : "hidden";
+  }, []);
+
+  const selectWorkflow = (next: Workflow) => {
+    setWorkflow(next);
     setError("");
-  }
+    setMaskPaths([]);
+    if (next === "generate") setInputPaths([]);
+    else if (next === "edit") setInputPaths(previous => previous.slice(0, 1));
+    else if (next === "multi_reference") setInputPaths(previous => previous.slice(0, 10));
+    if (next === "batch_edit" && channel === "grok") setChannel("image2");
+  };
 
-  function openEditWithImage(imageBase64: string) {
-    setEditImages([imageBase64, null, null, null]);
-    setError("");
-    setTab("edit");
-  }
+  const selectChannel = (next: Channel) => {
+    if (workflow === "batch_edit" && next === "grok") return;
+    setChannel(next);
+    setModel("auto");
+    if (next === "grok") setMaskPaths([]);
+  };
 
-  function openGenerateWithPrompt(nextPrompt: string) {
-    setPrompt(nextPrompt);
-    setError("");
-    setTab("generate");
-  }
+  const validateForm = () => {
+    if (!prompt.trim()) return "请输入提示词";
+    if (workflow === "edit" && inputPaths.length !== 1) return "单图编辑需要 1 张源图片";
+    if (workflow === "batch_edit" && (inputPaths.length < 1 || inputPaths.length > 20)) return "批量编辑需要 1–20 张图片";
+    if (workflow === "multi_reference" && (inputPaths.length < 2 || inputPaths.length > 10)) return "多图参考需要 2–10 张图片";
+    if (sizeChoice === "custom" && !/^\d+x\d+$/i.test(customSize.trim())) return "自定义尺寸格式应为 WxH";
+    return "";
+  };
 
-  async function handleSettingsSaved() {
-    try {
-      const cfg = await invoke<{ gallery_dir: string | null }>("get_config");
-      setGalleryDir(cfg.gallery_dir);
-    } catch (e) {
-      appendLog("error", `刷新图库设置失败：${String(e)}`);
-    }
-    setConfigReady(true);
-    setShowSettings(false);
-  }
+  const buildRequest = (): ImageJobRequest => ({
+    workflow,
+    channel,
+    prompt: prompt.trim(),
+    inputPaths,
+    maskPath: maskPaths[0] ?? null,
+    size: sizeChoice === "custom" ? customSize.trim() : sizeChoice,
+    count: workflow === "generate" ? count : 1,
+    model: model === "auto" ? null : model,
+    modelQuality: modelQuality === "auto" ? null : modelQuality,
+    outputFormat,
+    encodingQuality,
+    moderation: moderation === "auto" ? null : moderation,
+    inputFidelity,
+    allowFallback,
+  });
 
-  // 共享的图片生成/编辑执行器：负责加载状态、调用后端、记录日志、刷新图库
-  async function runImage(
-    mode: ImageMode,
-    loadingText: string,
-    logStart: string,
-    invokeArgs: { command: "generate_image" | "edit_image"; args: Record<string, unknown> },
-    resultFormat: string,
-    resultPrompt: string,
-  ) {
-    const startedAt = performance.now();
-    appendLog("info", logStart);
-    setLoading(true);
-    setLoadingMode(mode);
-    setLoadingText(loadingText);
-    setError("");
-    try {
-      const res = await invoke<ImageResult>(invokeArgs.command, invokeArgs.args);
-      setResult(res);
-      setResultFormat(resultFormat);
-      setResultPrompt(resultPrompt);
-      const elapsed = Math.round(performance.now() - startedAt);
-      appendLog("info", `完成 | ${elapsed}ms`);
-      if (res.gallery_warning) {
-        appendLog("error", res.gallery_warning);
-      } else {
-        setGalleryKey(k => k + 1);
-      }
-    } catch (e: any) {
-      const msg = String(e);
-      setError(msg);
-      appendLog("error", msg);
-    } finally {
-      setLoading(false);
-      setLoadingMode(null);
-      setLoadingText("");
-    }
-  }
-
-  async function handleGenerate() {
-    if (tab !== "generate") return;
-    if (loading) return;
-    if (!prompt.trim()) return;
-    await runImage(
-      "generate",
-      "正在生成图片，通常需要几十秒...",
-      `生成 | ${shortText(prompt)} | ${RATIO_LABELS[ratio]} | ${quality}`,
-      {
-        command: "generate_image",
-        args: { prompt, ratio, quality, outputFormat, outputCompression, moderation },
-      },
-      outputFormat,
-      prompt,
-    );
-  }
-
-  async function handleEdit() {
-    if (tab !== "edit") return;
-    if (loading) return;
-    const imgs = editImages.filter((x): x is string => x !== null);
-    if (imgs.length === 0) { setError("请至少上传一张图片"); return; }
-    if (!editPrompt.trim()) { setError("请输入编辑描述"); return; }
-    await runImage(
-      "edit",
-      "正在编辑图片，请耐心等待...",
-      `编辑 | ${imgs.length}张 | ${shortText(editPrompt)}`,
-      {
-        command: "edit_image",
-        args: {
-          images: imgs, prompt: editPrompt,
-          ratio: editRatio, quality: editQuality,
-          outputFormat: editOutputFormat, outputCompression: editOutputCompression,
-          moderation: editModeration, inputFidelity: editInputFidelity,
-        },
-      },
-      editOutputFormat,
-      editPrompt,
-    );
-  }
-
-  function handleImageUpload(index: number, file: File | null) {
-    if (!file) return;
-    if (file.type !== "image/png") {
-      setError("参考图片仅支持 PNG 格式");
+  const runJob = async () => {
+    const validationError = validateForm();
+    if (validationError) {
+      setError(validationError);
       return;
     }
+    setLoading(true);
     setError("");
-    fileToBase64(file).then((b64) => {
-      setEditImages((prev) => { const next = [...prev]; next[index] = b64; return next; });
-    }).catch((e) => setError(`读取图片失败：${String(e)}`));
-  }
-
-  function removeImage(index: number) {
-    setEditImages((prev) => { const next = [...prev]; next[index] = null; return next; });
-  }
-
-  function makeFileName(): string {
-    const text = resultPrompt.trim();
-    const slug = text.replace(/[^\w一-鿿]+/g, "_").slice(0, 30).replace(/_$/, "");
-    const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14);
-    const ext = resultFormat === "jpeg" ? "jpg" : "png";
-    return `${slug || "image"}_${ts}.${ext}`;
-  }
-
-  async function handleDownload() {
-    if (!result) return;
+    setResponse(null);
+    setProgress(null);
+    const startedAt = performance.now();
+    appendLog("info", `${WORKFLOW_LABELS[workflow]} | ${channel.toUpperCase()} | ${shortText(prompt)}`);
     try {
-      const path = await save({
-        defaultPath: makeFileName(),
-        filters: [{ name: "Image", extensions: [resultFormat === "jpeg" ? "jpg" : "png"] }],
-      });
-      if (path) {
-        await writeFile(path, b64ToBytes(result.base64));
-        appendLog("info", `已保存 → ${path}`);
-      }
-    } catch (e: any) {
-      setError("保存失败: " + String(e));
+      const result = await invoke<ImageJobResponse>("start_image_job", { request: buildRequest() });
+      setResponse(result);
+      setGalleryKey(key => key + 1);
+      appendLog("info", `${result.status} | ${Math.round(performance.now() - startedAt)}ms | ${result.model}`);
+      for (const itemError of result.errors) appendLog("error", itemError);
+    } catch (jobError) {
+      const message = String(jobError);
+      setError(message);
+      appendLog("error", message);
+    } finally {
+      setLoading(false);
     }
-  }
+  };
 
-  const ratioSlider = (val: number, setter: (v: number) => void, id: string) => (
-    <div className="slider-row">
-      <label htmlFor={id}>比例 <span className="ratio-label">{RATIO_LABELS[val]}</span></label>
-      <input id={id} type="range" min={0} max={5} step={1} value={val}
-        aria-valuetext={RATIO_LABELS[val]}
-        onChange={(e) => setter(Number(e.target.value))} className="ratio-slider" />
-    </div>
-  );
+  const cancelJob = async () => {
+    try {
+      await invoke("cancel_image_job");
+      appendLog("info", "正在取消任务");
+    } catch (cancelError) {
+      setError(String(cancelError));
+    }
+  };
 
-  const qualitySelect = (val: string, setter: (v: string) => void, id: string) => (
-    <label htmlFor={id}>质量
-      <select id={id} value={val} onChange={(e) => setter(e.target.value)}>
-        <option value="auto">自动</option>
-        <option value="low">低</option>
-        <option value="medium">中</option>
-        <option value="high">高</option>
-      </select>
-    </label>
-  );
+  const retryFailed = async () => {
+    if (!response) return;
+    setLoading(true);
+    setError("");
+    try {
+      const retried = await invoke<ImageJobResponse>("retry_image_job", { jobId: response.job_id });
+      setResponse(retried);
+      setGalleryKey(key => key + 1);
+    } catch (retryError) {
+      setError(String(retryError));
+    } finally {
+      setLoading(false);
+    }
+  };
 
-  const fmtOptions = (
-    val: string,
-    setter: (v: string) => void,
-    comp: number,
-    compSetter: (v: number) => void,
-    idPrefix: string,
-  ) => (
-    <>
-      <label htmlFor={`${idPrefix}-format`}>格式
-        <select id={`${idPrefix}-format`} value={val} onChange={(e) => setter(e.target.value)}>
-          <option value="png">PNG</option>
-          <option value="jpeg">JPEG</option>
-        </select>
-      </label>
-      {val === "jpeg" && (
-        <div className="slider-row">
-          <label htmlFor={`${idPrefix}-compression`}>压缩 <span className="ratio-label">{comp}</span></label>
-          <input id={`${idPrefix}-compression`} type="range" min={10} max={100} step={5} value={comp}
-            aria-valuetext={`${comp}%`}
-            onChange={(e) => compSetter(Number(e.target.value))} className="ratio-slider" />
-        </div>
-      )}
-    </>
-  );
+  const handleSettingsSaved = async () => {
+    const { ready, loaded } = await fetchConfig();
+    setConfig(loaded);
+    setAllowFallback(loaded.allow_fallback);
+    setConfigReady(ready);
+    setShowSettings(false);
+  };
 
-  const hasEditImage = editImages.some(Boolean);
+  const openEditWith = (path: string) => {
+    setTab("create");
+    selectWorkflow("edit");
+    setInputPaths([path]);
+  };
+
+  const openGenerateVariant = (nextPrompt: string) => {
+    setTab("create");
+    selectWorkflow("generate");
+    setPrompt(nextPrompt);
+  };
 
   if (configReady === null) {
-    return (
-      <main className="startup-state" role="status" aria-live="polite">
-        <span className="loading-spinner" aria-hidden="true" />
-        <p>正在准备工作台...</p>
-      </main>
-    );
+    return <main className="startup-state" role="status"><span className="loading-spinner" /><p>正在准备工作台...</p></main>;
+  }
+  if (!configReady) {
+    return <Settings isSetup onClose={() => {}} onSaved={handleSettingsSaved} />;
   }
 
-  if (!configReady) {
-    return <Settings isSetup={true} onClose={() => {}} onSaved={handleSettingsSaved} />;
-  }
+  const inputLimit = workflow === "edit" ? 1 : workflow === "batch_edit" ? 20 : 10;
+  const selectedSize = sizeChoice === "custom" ? customSize : sizeChoice;
+  const resultItems = response?.items.filter(item => item.result) ?? [];
 
   return (
     <main className="workspace">
       <aside className="sidebar" aria-label="创作控制台">
         <header className="sidebar-header">
           <div className="brand-row">
-            <div className="brand">
-              <h1>GPT Image 2</h1>
-              <p>图像工作台</p>
-            </div>
+            <div className="brand"><h1>GPT Image 2</h1><p>图像工作台</p></div>
             <div className="header-actions">
-              {loading && <span className="task-status" role="status">任务进行中</span>}
+              {loading && <span className="task-status">任务进行中</span>}
               <button type="button" className="gear-btn" onClick={() => setShowSettings(true)} aria-label="设置" title="设置">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1V21h-4v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1-.4H3v-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1V3h4v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.14.36.36.7.6 1 .27.28.62.43 1 .4h.09v4H21a1.7 1.7 0 0 0-1.6.6Z"/></svg>
                 <span>设置</span>
               </button>
             </div>
           </div>
           <div className="tabs" role="tablist" aria-label="工作区">
-            {(["generate", "edit", "gallery"] as const).map(nextTab => (
-              <button
-                key={nextTab}
-                type="button"
-                id={`${nextTab}-tab`}
-                role="tab"
-                aria-selected={tab === nextTab}
-                aria-controls={`${nextTab}-panel`}
-                tabIndex={tab === nextTab ? 0 : -1}
-                className={tab === nextTab ? "active" : ""}
-                onClick={() => switchTab(nextTab)}
-                onKeyDown={(event) => {
-                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                  event.preventDefault();
-                  const tabs: Tab[] = ["generate", "edit", "gallery"];
-                  const offset = event.key === "ArrowRight" ? 1 : -1;
-                  const index = (tabs.indexOf(nextTab) + offset + tabs.length) % tabs.length;
-                  const next = tabs[index];
-                  switchTab(next);
-                  document.getElementById(`${next}-tab`)?.focus();
-                }}
-              >
-                {nextTab === "generate" ? "生成" : nextTab === "edit" ? "编辑" : "图库"}
+            {(["create", "gallery"] as const).map(next => (
+              <button key={next} type="button" role="tab" aria-selected={tab === next} className={tab === next ? "active" : ""} onClick={() => { setTab(next); setError(""); }}>
+                {next === "create" ? "创作" : "图库"}
               </button>
             ))}
           </div>
         </header>
 
         <div className="sidebar-content">
-          <section
-            className="panel"
-            id={`${tab}-panel`}
-            role="tabpanel"
-            aria-labelledby={`${tab}-tab`}
-          >
-            {tab === "generate" && (
-              <>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="generate-prompt">画面描述</label>
-                  <textarea
-                    id="generate-prompt"
-                    placeholder="例如：清晨薄雾中的现代玻璃温室，纪实摄影"
-                    value={prompt}
-                    onChange={(e) => { setPrompt(e.target.value); autoResize(e.target); }}
-                    ref={(el) => { if (el) autoResize(el); }}
-                  />
-                </div>
-                <button type="button" className="primary" onClick={handleGenerate} disabled={loading || !prompt.trim()}>
-                  {loadingMode === "generate" ? "正在生成..." : "生成图片"}
-                </button>
-                <details className="advanced-options">
-                  <summary>输出设置 <span>{RATIO_LABELS[ratio]} · {quality} · {outputFormat.toUpperCase()}</span></summary>
-                  <div className="advanced-options-body">
-                    <div className="options">{ratioSlider(ratio, setRatio, "generate-ratio")}</div>
-                    <div className="options">
-                      {qualitySelect(quality, setQuality, "generate-quality")}
-                      {fmtOptions(outputFormat, setOutputFormat, outputCompression, setOutputCompression, "generate")}
-                    </div>
-                    <div className="options">
-                      <label htmlFor="generate-moderation">内容审核
-                        <select id="generate-moderation" value={moderation} onChange={(e) => setModeration(e.target.value)}>
-                          <option value="auto">自动</option>
-                          <option value="low">宽松</option>
-                        </select>
-                      </label>
-                    </div>
-                  </div>
-                </details>
-              </>
-            )}
+          {tab === "create" ? (
+            <section className="panel" aria-label="创作参数">
+              <div className="workflow-switch" role="group" aria-label="工作流">
+                {(Object.keys(WORKFLOW_LABELS) as Workflow[]).map(item => (
+                  <button type="button" key={item} className={workflow === item ? "active" : ""} aria-pressed={workflow === item} onClick={() => selectWorkflow(item)}>
+                    {WORKFLOW_LABELS[item]}
+                  </button>
+                ))}
+              </div>
 
-            {tab === "edit" && (
-              <>
-                <fieldset className="image-fieldset">
-                  <legend>参考图片 <span>1-4 张</span></legend>
-                  <div className="image-grid">
-                    {editImages.map((img, i) => (
-                      <div key={i} className="upload-slot">
-                        {img ? (
-                          <div className="preview-wrap">
-                            <img src={img} alt={`参考图片 ${i + 1}`} />
-                            <button type="button" className="remove-btn" onClick={() => removeImage(i)} aria-label={`移除参考图片 ${i + 1}`}>×</button>
-                          </div>
-                        ) : (
-                          <label className="upload-label">
-                            <span className="upload-plus" aria-hidden="true">+</span>
-                            <span>{i === 0 ? "添加图片" : `图片 ${i + 1}`}</span>
-                            <input type="file" accept="image/png,.png" aria-label={`选择参考图片 ${i + 1}`}
-                              onChange={(e) => handleImageUpload(i, e.target.files?.[0] ?? null)} />
-                          </label>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </fieldset>
-                <div className="field-group">
-                  <label className="field-label" htmlFor="edit-prompt">编辑要求</label>
-                  <textarea
-                    id="edit-prompt"
-                    placeholder="说明要保留、移除或改变的内容"
-                    value={editPrompt}
-                    onChange={(e) => { setEditPrompt(e.target.value); autoResize(e.target); }}
-                    ref={(el) => { if (el) autoResize(el); }}
-                  />
+              <div className="channel-switch" role="group" aria-label="图像通道">
+                {(["image2", "grok"] as Channel[]).map(item => (
+                  <button type="button" key={item} className={channel === item ? "active" : ""} aria-pressed={channel === item} disabled={workflow === "batch_edit" && item === "grok"} onClick={() => selectChannel(item)}>
+                    {item === "image2" ? "Image2" : "Grok"}
+                  </button>
+                ))}
+              </div>
+
+              {workflow !== "generate" && (
+                <InputPicker label={workflow === "multi_reference" ? "参考图片" : "源图片"} paths={inputPaths} max={inputLimit} disabled={loading} onChange={setInputPaths} onError={setError} />
+              )}
+              {workflow === "edit" && channel === "image2" && (
+                <InputPicker label="编辑蒙版" paths={maskPaths} max={1} pngOnly disabled={loading} onChange={setMaskPaths} onError={setError} />
+              )}
+
+              <div className="field-group">
+                <label className="field-label" htmlFor="job-prompt">{workflow === "generate" ? "画面描述" : "处理要求"}</label>
+                <textarea id="job-prompt" value={prompt} placeholder={workflow === "generate" ? "例如：清晨薄雾中的现代玻璃温室，纪实摄影" : "说明需要保留、改变或融合的内容"} onChange={event => { setPrompt(event.target.value); autoResize(event.target); }} ref={autoResize} />
+              </div>
+
+              <button type="button" className="primary" onClick={() => void runJob()} disabled={loading || !prompt.trim()}>
+                {loading ? "正在处理..." : WORKFLOW_LABELS[workflow]}
+              </button>
+              {loading && (
+                <div className="job-progress" role="status">
+                  <div><span>{progress?.message || "正在连接图像服务"}</span><strong>{progress ? `${progress.completed}/${progress.total}` : ""}</strong></div>
+                  <progress max={progress?.total || 1} value={progress?.completed || 0} />
+                  <button type="button" onClick={() => void cancelJob()}>取消任务</button>
                 </div>
-                <button type="button" className="primary" onClick={handleEdit} disabled={loading || !editPrompt.trim() || !hasEditImage}>
-                  {loadingMode === "edit" ? "正在编辑..." : "编辑图片"}
-                </button>
-                <details className="advanced-options">
-                  <summary>编辑与输出设置 <span>{RATIO_LABELS[editRatio]} · {editQuality} · {editOutputFormat.toUpperCase()}</span></summary>
-                  <div className="advanced-options-body">
-                    <div className="options">{ratioSlider(editRatio, setEditRatio, "edit-ratio")}</div>
-                    <div className="options">
-                      {qualitySelect(editQuality, setEditQuality, "edit-quality")}
-                      {fmtOptions(editOutputFormat, setEditOutputFormat, editOutputCompression, setEditOutputCompression, "edit")}
-                    </div>
-                    <div className="options">
-                      <label htmlFor="edit-moderation">内容审核
-                        <select id="edit-moderation" value={editModeration} onChange={(e) => setEditModeration(e.target.value)}>
-                          <option value="auto">自动</option>
-                          <option value="low">宽松</option>
-                        </select>
-                      </label>
-                    </div>
-                    <label className="checkbox-label">
-                      <input type="checkbox" checked={editInputFidelity} onChange={(e) => setEditInputFidelity(e.target.checked)} />
-                      高保真模式
+              )}
+
+              <details className="advanced-options">
+                <summary>输出设置 <span>{selectedSize} · {model === "auto" ? "自动模型" : model}</span></summary>
+                <div className="advanced-options-body">
+                  <div className="options">
+                    <label htmlFor="size-choice">尺寸
+                      <select id="size-choice" value={sizeChoice} onChange={event => setSizeChoice(event.target.value)}>
+                        {SIZE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>
+                    {sizeChoice === "custom" && <label htmlFor="custom-size">自定义尺寸<input id="custom-size" value={customSize} onChange={event => setCustomSize(event.target.value)} /></label>}
+                    {workflow === "generate" && (
+                      <label htmlFor="image-count">数量<input id="image-count" type="number" min={1} max={10} value={count} onChange={event => setCount(Number(event.target.value))} /></label>
+                    )}
+                  </div>
+                  <div className="options">
+                    <label htmlFor="model-select">模型
+                      <select id="model-select" value={model} onChange={event => setModel(event.target.value)}>
+                        <option value="auto">自动</option>
+                        {channel === "image2" ? <><option value="gpt-image-2">gpt-image-2</option><option value="gpt-image-2-pro">gpt-image-2-pro</option></> : <><option value="grok-imagine-image-lite">Grok Lite</option><option value="grok-imagine-image">Grok</option><option value="grok-imagine-image-pro">Grok Pro</option><option value="grok-imagine-image-edit">Grok Edit</option></>}
+                      </select>
+                    </label>
+                    <label htmlFor="model-quality">模型质量
+                      <select id="model-quality" value={modelQuality} onChange={event => setModelQuality(event.target.value)}><option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select>
                     </label>
                   </div>
-                </details>
-              </>
-            )}
-
-            {tab === "gallery" && <GalleryFilters filters={galleryFilters} onChange={setGalleryFilters} />}
-            {error && <div className="error" role="alert">{error}</div>}
-          </section>
+                  <div className="options">
+                    <label htmlFor="output-format">输出格式
+                      <select id="output-format" value={outputFormat} onChange={event => setOutputFormat(event.target.value as ImageJobRequest["outputFormat"])}><option value="auto">自动</option><option value="png">PNG</option><option value="jpeg">JPEG</option><option value="webp">WebP</option></select>
+                    </label>
+                    {(outputFormat === "jpeg" || outputFormat === "webp") && (
+                      <label className="range-field" htmlFor="encoding-quality">编码质量 <span>{encodingQuality}</span><input id="encoding-quality" type="range" min={10} max={100} step={5} value={encodingQuality} onChange={event => setEncodingQuality(Number(event.target.value))} /></label>
+                    )}
+                  </div>
+                  {channel === "image2" && (
+                    <div className="options">
+                      <label htmlFor="moderation">内容审核<select id="moderation" value={moderation} onChange={event => setModeration(event.target.value)}><option value="auto">自动</option><option value="low">宽松</option></select></label>
+                      {workflow === "edit" && <label className="checkbox-label"><input type="checkbox" checked={inputFidelity} onChange={event => setInputFidelity(event.target.checked)} />高保真输入</label>}
+                    </div>
+                  )}
+                  <label className="checkbox-label"><input type="checkbox" checked={allowFallback} onChange={event => setAllowFallback(event.target.checked)} />失败时允许降级</label>
+                  {maskPaths.length > 0 && outputFormat === "jpeg" && <div className="option-warning">JPEG 不保留透明通道</div>}
+                </div>
+              </details>
+              {error && <div className="error" role="alert">{error}</div>}
+            </section>
+          ) : (
+            <GalleryFilters filters={galleryFilters} onChange={setGalleryFilters} />
+          )}
         </div>
 
         <details className="log-panel">
-          <summary>
-            <span>诊断日志</span>
-            <span className="log-count">{logs.length}</span>
-          </summary>
-          <div className="log-toolbar">
-            <button type="button" className="clear-btn" onClick={clearLogs} disabled={logs.length === 0}>清空日志</button>
-          </div>
-          <div className="log-list" role="log" aria-live="polite" aria-label="运行日志">
-            {logs.length === 0 ? (
-              <p className="log-empty">暂无日志</p>
-            ) : logs.map((log, i) => (
-              <div key={`${log.time}-${i}`} className={`log-entry ${log.level}`}>
-                <span className="log-time">[{log.time}]</span>
-                <span className="log-message">{log.message}</span>
-              </div>
-            ))}
+          <summary><span>诊断日志</span><span className="log-count">{logs.length}</span></summary>
+          <div className="log-toolbar"><button type="button" className="clear-btn" onClick={() => setLogs([])} disabled={!logs.length}>清空日志</button></div>
+          <div className="log-list" role="log">
+            {logs.map((log, index) => <div className={`log-entry ${log.level}`} key={`${log.time}-${index}`}><time>{log.time}</time><span>{log.message}</span></div>)}
           </div>
         </details>
       </aside>
 
-      <section className="preview-area" aria-label={tab === "gallery" ? "图库内容" : "图片预览"} aria-busy={loading && tab !== "gallery"}>
+      <section className="preview-area" aria-label={tab === "gallery" ? "图库内容" : "任务结果"} aria-busy={loading}>
         {tab === "gallery" ? (
           <Gallery
             key={galleryKey}
-            galleryDir={galleryDir}
+            galleryDir={config?.gallery_dir ?? null}
             filters={galleryFilters}
-            onEditWith={openEditWithImage}
-            onGenerateVariant={openGenerateWithPrompt}
+            onEditWith={openEditWith}
+            onGenerateVariant={openGenerateVariant}
             onOpenSettings={() => setShowSettings(true)}
             onClearFilters={() => setGalleryFilters({ search: "", sort: "newest", mode: "all", ratio: "all", favOnly: false })}
           />
-        ) : (
-          <div className="preview-stage">
-            {result ? (
-              <figure className="result" aria-live="polite">
-                <img src={`data:image/${resultFormat};base64,${result.base64}`} alt="最近完成的图片结果" />
-                <div className="result-actions">
-                  <button type="button" className="download-btn" onClick={handleDownload}>
-                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 5-5m-5 5-5-5M5 21h14" /></svg>
-                    下载图片
-                  </button>
-                </div>
-                {result.revised_prompt && <figcaption className="revised">优化提示词：{result.revised_prompt}</figcaption>}
-              </figure>
-            ) : loading ? (
-              <div className="loading-state" role="status" aria-live="polite">
-                <span className="loading-spinner" aria-hidden="true" />
-                <p>{loadingText}</p>
-              </div>
-            ) : (
-              <div className="empty-state">
-                <span className="empty-state-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 15-5-5L5 20"/></svg>
-                </span>
-                <h2>{tab === "edit" ? "准备编辑图片" : "开始一次图片创作"}</h2>
-                <p>{tab === "edit" ? "暂无编辑结果" : "暂无生成结果"}</p>
+        ) : response ? (
+          <div className="job-result-view">
+            <header className="job-result-header">
+              <div><span className={`job-status ${response.status}`}>{response.status === "completed" ? "已完成" : response.status === "partially_completed" ? "部分完成" : response.status === "cancelled" ? "已取消" : "失败"}</span><h2>{WORKFLOW_LABELS[response.workflow]}</h2><p>{response.model} · 请求 {response.requested_size}</p></div>
+              {(response.status === "partially_completed" || response.status === "failed") && <button type="button" onClick={() => void retryFailed()} disabled={loading}>重试失败项</button>}
+            </header>
+            {resultItems.length > 0 && (
+              <div className="result-grid">
+                {resultItems.map(item => item.result && (
+                  <article className={`result-card ${item.result.used_fallback ? "fallback" : ""}`} key={item.result.id}>
+                    <ResultImage result={item.result} />
+                    <footer><strong>{item.result.actual_size}</strong><span>{item.result.format.toUpperCase()} · {(item.result.size_bytes / 1024 / 1024).toFixed(2)}MB</span>{!item.result.size_honored && <em>尺寸未兑现</em>}</footer>
+                  </article>
+                ))}
               </div>
             )}
-            {loading && result && (
-              <div className="generation-status" role="status" aria-live="polite">
-                <span className="loading-spinner loading-spinner-small" aria-hidden="true" />
-                <span>{loadingText}</span>
-              </div>
-            )}
+            {response.items.some(item => item.error) && <div className="job-item-errors">{response.items.filter(item => item.error).map(item => <p key={item.index}><strong>#{item.index + 1}</strong>{item.error}</p>)}</div>}
+            {response.notes.length > 0 && <details className="result-notes"><summary>路由备注 <span>{response.notes.length}</span></summary>{response.notes.map((note, index) => <p key={index}>{note}</p>)}</details>}
           </div>
+        ) : (
+          <div className="empty-state"><div className="empty-mark" aria-hidden="true">+</div><h2>开始一次图片创作</h2><p>{WORKFLOW_LABELS[workflow]}</p></div>
         )}
       </section>
+
       {showSettings && <Settings isSetup={false} onClose={() => setShowSettings(false)} onSaved={handleSettingsSaved} />}
     </main>
   );

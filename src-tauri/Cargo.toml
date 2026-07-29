@@ -31,3 +31,7 @@ rand = "0.8"
 arboard = "3"
 opener = { version = "0.7", features = ["reveal"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+fs2 = "0.4"
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+tokio = { version = "1", features = ["macros", "sync", "time"] }
+webp = "0.3"

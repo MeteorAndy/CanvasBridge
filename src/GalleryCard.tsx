@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { HistoryItem } from "./Gallery";
 import { RATIO_LABELS } from "./Gallery";
+import { WORKFLOW_LABELS } from "./imageApi";
 
 interface Props {
   item: HistoryItem;
@@ -54,10 +55,12 @@ export default function GalleryCard({ item, thumb, isSelected, onSelect, onOpen,
         <div className="gallery-card-info">
           <p className="gallery-card-prompt">{item.prompt}</p>
           <div className="gallery-card-tags">
-            <span className="tag tag-mode">{item.mode === "generate" ? "生成" : "编辑"}</span>
+            <span className="tag tag-mode">{WORKFLOW_LABELS[item.mode] ?? item.mode}</span>
+            <span className="tag">{item.channel === "image2" ? "Image2" : "Grok"}</span>
             {item.params.ratio > 0 && (
               <span className="tag tag-ratio">{RATIO_LABELS[item.params.ratio]}</span>
             )}
+            {item.used_fallback && <span className="tag tag-fallback">已降级</span>}
           </div>
         </div>
       </button>
