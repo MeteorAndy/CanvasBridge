@@ -28,10 +28,6 @@ function b64ToBytes(b64: string): Uint8Array {
   return arr;
 }
 
-function createEmptyEditImages(): (string | null)[] {
-  return [null, null, null, null];
-}
-
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -69,7 +65,7 @@ export default function App() {
   const [result, setResult] = useState<ImageResult | null>(null);
   const [resultFormat, setResultFormat] = useState("png");
 
-  const [editImages, setEditImages] = useState<(string | null)[]>(createEmptyEditImages);
+  const [editImages, setEditImages] = useState<(string | null)[]>([null, null, null, null]);
   const [editPrompt, setEditPrompt] = useState("");
   const [editRatio, setEditRatio] = useState(0);
   const [editQuality, setEditQuality] = useState("auto");
@@ -131,21 +127,24 @@ export default function App() {
     setTab("generate");
   }
 
-  async function handleGenerate() {
-    if (tab !== "generate") return;
-    if (!prompt.trim()) return;
+  // 共享的图片生成/编辑执行器：负责加载状态、调用后端、记录日志、刷新图库
+  async function runImage(
+    mode: ImageMode,
+    loadingText: string,
+    logStart: string,
+    invokeArgs: { command: "generate_image" | "edit_image"; args: Record<string, unknown> },
+    resultFormat: string,
+  ) {
     const startedAt = performance.now();
-    appendLog("info", `生成 | ${shortText(prompt)} | ${RATIO_LABELS[ratio]} | ${quality}`);
+    appendLog("info", logStart);
     setLoading(true);
-    setLoadingMode("generate");
-    setResultFormat(outputFormat);
-    setLoadingText("正在生成图片，通常需要几十秒...");
+    setLoadingMode(mode);
+    setResultFormat(resultFormat);
+    setLoadingText(loadingText);
     setError("");
     setResult(null);
     try {
-      const res = await invoke<ImageResult>("generate_image", {
-        prompt, ratio, quality, outputFormat, outputCompression, moderation,
-      });
+      const res = await invoke<ImageResult>(invokeArgs.command, invokeArgs.args);
       setResult(res);
       const elapsed = Math.round(performance.now() - startedAt);
       appendLog("info", `完成 | ${elapsed}ms`);
@@ -165,43 +164,41 @@ export default function App() {
     }
   }
 
+  async function handleGenerate() {
+    if (tab !== "generate") return;
+    if (!prompt.trim()) return;
+    await runImage(
+      "generate",
+      "正在生成图片，通常需要几十秒...",
+      `生成 | ${shortText(prompt)} | ${RATIO_LABELS[ratio]} | ${quality}`,
+      {
+        command: "generate_image",
+        args: { prompt, ratio, quality, outputFormat, outputCompression, moderation },
+      },
+      outputFormat,
+    );
+  }
+
   async function handleEdit() {
     if (tab !== "edit") return;
     const imgs = editImages.filter((x): x is string => x !== null);
     if (imgs.length === 0) { setError("请至少上传一张图片"); return; }
     if (!editPrompt.trim()) { setError("请输入编辑描述"); return; }
-    const startedAt = performance.now();
-    appendLog("info", `编辑 | ${imgs.length}张 | ${shortText(editPrompt)}`);
-    setLoading(true);
-    setLoadingMode("edit");
-    setResultFormat(editOutputFormat);
-    setLoadingText("正在编辑图片，请耐心等待...");
-    setError("");
-    setResult(null);
-    try {
-      const res = await invoke<ImageResult>("edit_image", {
-        images: imgs, prompt: editPrompt,
-        ratio: editRatio, quality: editQuality,
-        outputFormat: editOutputFormat, outputCompression: editOutputCompression,
-        moderation: editModeration, inputFidelity: editInputFidelity,
-      });
-      setResult(res);
-      const elapsed = Math.round(performance.now() - startedAt);
-      appendLog("info", `完成 | ${elapsed}ms`);
-      if (res.gallery_warning) {
-        appendLog("error", res.gallery_warning);
-      } else {
-        setGalleryKey(k => k + 1);
-      }
-    } catch (e: any) {
-      const msg = String(e);
-      setError(msg);
-      appendLog("error", msg);
-    } finally {
-      setLoading(false);
-      setLoadingMode(null);
-      setLoadingText("");
-    }
+    await runImage(
+      "edit",
+      "正在编辑图片，请耐心等待...",
+      `编辑 | ${imgs.length}张 | ${shortText(editPrompt)}`,
+      {
+        command: "edit_image",
+        args: {
+          images: imgs, prompt: editPrompt,
+          ratio: editRatio, quality: editQuality,
+          outputFormat: editOutputFormat, outputCompression: editOutputCompression,
+          moderation: editModeration, inputFidelity: editInputFidelity,
+        },
+      },
+      editOutputFormat,
+    );
   }
 
   function handleImageUpload(index: number, file: File | null) {

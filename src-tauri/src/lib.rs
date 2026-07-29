@@ -20,7 +20,6 @@ fn ratio_to_size(idx: i32) -> Option<&'static str> {
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(300))
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| e.to_string())
@@ -31,6 +30,14 @@ fn gallery_dir() -> Result<String, String> {
     config::read_config()?
         .gallery_dir
         .ok_or_else(|| "图库目录未设置".into())
+}
+
+/// Look up an item by id and return its absolute file path.
+fn item_path(dir: &str, id: &str) -> Result<std::path::PathBuf, String> {
+    let index = gallery::read_index(dir)?;
+    let item = index.items.iter().find(|i| i.id == id)
+        .ok_or("未找到项目")?;
+    Ok(std::path::Path::new(dir).join(&item.filename))
 }
 
 fn classify_error(status: Option<u16>, body: &str) -> String {
@@ -114,20 +121,14 @@ async fn gallery_delete_batch(ids: Vec<String>) -> Result<u32, String> {
 #[tauri::command]
 async fn gallery_open_in_explorer(id: String) -> Result<(), String> {
     let dir = gallery_dir()?;
-    let index = gallery::read_index(&dir)?;
-    let item = index.items.iter().find(|i| i.id == id)
-        .ok_or("未找到项目")?;
-    let path = std::path::Path::new(&dir).join(&item.filename);
+    let path = item_path(&dir, &id)?;
     opener::reveal(&path).map_err(|e| format!("打开文件位置失败: {e}"))
 }
 
 #[tauri::command]
 async fn gallery_copy_to_clipboard(id: String) -> Result<(), String> {
     let dir = gallery_dir()?;
-    let index = gallery::read_index(&dir)?;
-    let item = index.items.iter().find(|i| i.id == id)
-        .ok_or("未找到项目")?;
-    let path = std::path::Path::new(&dir).join(&item.filename);
+    let path = item_path(&dir, &id)?;
     let bytes = std::fs::read(&path)
         .map_err(|e| format!("读取图片失败: {e}"))?;
     let img = image::load_from_memory(&bytes)
