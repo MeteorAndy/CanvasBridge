@@ -62,8 +62,3 @@ pub fn write_config(config: &AppConfig) -> Result<(), String> {
         serde_json::to_string_pretty(config).map_err(|e| format!("Failed to serialize config: {e}"))?;
     fs::write(&path, data).map_err(|e| format!("Failed to write config: {e}"))
 }
-
-pub fn has_api_key() -> Result<bool, String> {
-    let config = read_config()?;
-    Ok(!config.api_key.is_empty())
-}

@@ -91,12 +91,5 @@ function watchSystemTheme(cb: (theme: ResolvedTheme) => void): void {
  */
 export function changePreference(pref: ThemePreference): ResolvedTheme {
   setPreference(pref);
-  const resolved = resolveTheme(pref);
-  applyTheme(resolved);
-  if (pref === "auto") {
-    watchSystemTheme((sys) => {
-      if (getPreference() === "auto") applyTheme(sys);
-    });
-  }
-  return resolved;
+  return initTheme();
 }

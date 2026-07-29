@@ -7,7 +7,6 @@
   --surface-glass: rgba(255, 255, 255, 0.7);
   --border: #dcdfe7;
   --border-subtle: #e6e8ee;
-  --border-glow: rgba(200, 154, 62, 0.3);
   --text: #1a1a22;
   --text-secondary: #5a5a6a;
   --text-dim: #8a8a9a;
@@ -17,7 +16,6 @@
   --accent-glow-strong: rgba(200, 154, 62, 0.25);
   --danger: #c83a3a;
   --danger-bg: rgba(200, 58, 58, 0.08);
-  --success: #16a34a;
   --danger-text: #c83a3a;
 
   /* Per-theme tokens that don't map to a simple color flip. */
@@ -28,11 +26,9 @@
   --radius: 10px;
   --radius-lg: 14px;
   --radius-xl: 20px;
-  --shadow-sm: 0 2px 8px rgba(20, 20, 40, 0.08);
   --shadow: 0 4px 20px rgba(20, 20, 40, 0.1);
   --shadow-lg: 0 8px 40px rgba(20, 20, 40, 0.14);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --duration-fast: 150ms;
   --duration: 200ms;
   --duration-slow: 300ms;
@@ -52,7 +48,6 @@
   --surface-glass: rgba(21, 21, 32, 0.7);
   --border: #252535;
   --border-subtle: #1a1a28;
-  --border-glow: rgba(212, 168, 83, 0.25);
   --text: #ededef;
   --text-secondary: #a0a0b0;
   --text-dim: #5a5a70;
@@ -62,14 +57,12 @@
   --accent-glow-strong: rgba(212, 168, 83, 0.25);
   --danger: #e05252;
   --danger-bg: rgba(224, 82, 82, 0.08);
-  --success: #4ade80;
   --danger-text: #f0a0a0;
 
   --noise-opacity: 0.025;
   --preview-gradient: radial-gradient(ellipse at 60% 50%, #12121e 0%, var(--bg) 70%);
   --overlay-scrim: rgba(0, 0, 0, 0.75);
 
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.3);
   --shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
   --shadow-lg: 0 8px 40px rgba(0, 0, 0, 0.6);
 }
@@ -668,8 +661,6 @@ button.primary:disabled {
   border-radius: 2px;
 }
 
-.log-list.collapsed { display: none; }
-
 .log-empty {
   color: var(--text-dim);
   font-size: 11px;
@@ -931,32 +922,6 @@ button.primary:disabled {
 }
 
 /* ===== GALLERY ===== */
-.gallery-search {
-  width: 100%;
-  padding: 10px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  transition: border-color var(--duration) var(--ease-out),
-              box-shadow var(--duration) var(--ease-out);
-}
-
-.gallery-search::placeholder { color: var(--text-dim); }
-
-.gallery-search:focus {
-  outline: none;
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-glow);
-}
-
-.gallery-count {
-  color: var(--text-dim);
-  font-size: 12px;
-}
-
 .gallery-filters {
   display: flex;
   flex-direction: column;

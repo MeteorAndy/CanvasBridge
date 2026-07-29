@@ -3,6 +3,7 @@ import {
   isValidElement,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -32,11 +33,18 @@ export default function Masonry({
   const heights = useRef<Record<string, number>>({});
   const itemRefs = useRef<Record<string, HTMLElement | null>>({});
 
-  const items = Children.toArray(children).filter(isValidElement);
-  const keys = items.map(c => {
-    const k = (c as { key?: React.Key }).key;
-    return k == null ? "" : String(k);
-  });
+  const items = useMemo(
+    () => Children.toArray(children).filter(isValidElement),
+    [children],
+  );
+  const keys = useMemo(
+    () =>
+      items.map(c => {
+        const k = (c as { key?: React.Key }).key;
+        return k == null ? "" : String(k);
+      }),
+    [items],
+  );
 
   // Recompute column count from container width via CSS var, so the
   // responsive min-column-width lives entirely in CSS.
@@ -45,9 +53,10 @@ export default function Masonry({
     if (!el) return;
     const measure = () => {
       const w = el.clientWidth;
-      const min = Number(
-        getComputedStyle(el).getPropertyValue("--masonry-min") || 240,
-      );
+      const min =
+        Number.parseFloat(
+          getComputedStyle(el).getPropertyValue("--masonry-min"),
+        ) || 240;
       setColumnCount(Math.max(1, Math.floor((w + gap) / (min + gap))));
     };
     measure();

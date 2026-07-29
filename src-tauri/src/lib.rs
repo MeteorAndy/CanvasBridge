@@ -81,7 +81,7 @@ async fn save_config(api_key: String, base_url: String, model: String) -> Result
 
 #[tauri::command]
 async fn has_config() -> Result<bool, String> {
-    config::has_api_key()
+    config::read_config().map(|config| !config.api_key.is_empty())
 }
 
 #[tauri::command]
@@ -343,16 +343,6 @@ fn parse_image_response(text: &str) -> Result<ImageResult, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .setup(|app| {
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
-            }
-            Ok(())
-        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
