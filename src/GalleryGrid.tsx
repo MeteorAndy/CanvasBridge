@@ -13,7 +13,7 @@ interface Props {
 
 export default function GalleryGrid({ groups, thumbs, selected, onSelect, onOpen, onLoadThumb }: Props) {
   return (
-    <div className="gallery-grid-scroll">
+    <div className="gallery-grid-scroll" aria-label="图库图片">
       {groups.map(group => (
         <section key={group.label} className="gallery-date-group">
           <h3 className="gallery-date-label">{group.label}</h3>

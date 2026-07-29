@@ -12,7 +12,7 @@ interface Props {
 }
 
 export default function GalleryCard({ item, thumb, isSelected, onSelect, onOpen, onLoadThumb }: Props) {
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (thumb || !ref.current) return;
@@ -27,48 +27,54 @@ export default function GalleryCard({ item, thumb, isSelected, onSelect, onOpen,
   }, [thumb, item, onLoadThumb]);
 
   return (
-    <div
+    <article
       ref={ref}
       className={`gallery-card ${isSelected ? "selected" : ""}`}
-      onClick={() => onOpen(item)}
     >
-      <div className="gallery-card-img">
-        {thumb ? (
-          <img src={thumb} alt={item.prompt} loading="lazy" />
-        ) : (
-          <div className="gallery-card-placeholder" />
-        )}
-        <div className="gallery-card-overlay">
-          <button
-            className="gallery-card-check"
-            onClick={e => { e.stopPropagation(); onSelect(item.id); }}
-            aria-label="选择"
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              {isSelected
-                ? <><rect x="3" y="3" width="18" height="18" rx="3" fill="var(--accent)"/><path d="M9 12l2 2 4-4" stroke="var(--bg)"/></>
-                : <rect x="3" y="3" width="18" height="18" rx="3"/>
-              }
-            </svg>
-          </button>
+      <button
+        type="button"
+        className="gallery-card-open"
+        onClick={() => onOpen(item)}
+        aria-label={`查看图片：${item.prompt}`}
+      >
+        <div className="gallery-card-img">
+          {thumb ? (
+            <img src={thumb} alt="" loading="lazy" />
+          ) : (
+            <div className="gallery-card-placeholder" aria-hidden="true" />
+          )}
           {item.favorite && (
-            <span className="gallery-card-fav">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="var(--accent)" stroke="none">
+            <span className="gallery-card-fav" aria-label="已收藏" title="已收藏">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
                 <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
               </svg>
             </span>
           )}
         </div>
-      </div>
-      <div className="gallery-card-info">
-        <p className="gallery-card-prompt">{item.prompt}</p>
-        <div className="gallery-card-tags">
-          <span className="tag tag-mode">{item.mode === "generate" ? "生成" : "编辑"}</span>
-          {item.params.ratio > 0 && (
-            <span className="tag tag-ratio">{RATIO_LABELS[item.params.ratio]}</span>
-          )}
+        <div className="gallery-card-info">
+          <p className="gallery-card-prompt">{item.prompt}</p>
+          <div className="gallery-card-tags">
+            <span className="tag tag-mode">{item.mode === "generate" ? "生成" : "编辑"}</span>
+            {item.params.ratio > 0 && (
+              <span className="tag tag-ratio">{RATIO_LABELS[item.params.ratio]}</span>
+            )}
+          </div>
         </div>
-      </div>
-    </div>
+      </button>
+      <button
+        type="button"
+        className="gallery-card-check"
+        onClick={() => onSelect(item.id)}
+        aria-label={isSelected ? "取消选择这张图片" : "选择这张图片"}
+        aria-pressed={isSelected}
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          {isSelected
+            ? <><rect x="3" y="3" width="18" height="18" rx="3" fill="var(--accent)"/><path d="M9 12l2 2 4-4" stroke="var(--accent-contrast)"/></>
+            : <rect x="3" y="3" width="18" height="18" rx="3"/>
+          }
+        </svg>
+      </button>
+    </article>
   );
 }

@@ -19,20 +19,23 @@ export default function GalleryFilters({ filters, onChange }: Props) {
     onChange({ ...filters, [key]: val });
 
   return (
-    <aside className="gallery-filters">
+    <aside className="gallery-filters" aria-label="图库筛选">
       <div className="filter-group">
+        <label className="filter-label" htmlFor="gallery-search">搜索</label>
         <input
+          id="gallery-search"
           type="text"
           className="filter-search"
-          placeholder="搜索 prompt..."
+          placeholder="搜索提示词"
           value={filters.search}
           onChange={e => set("search", e.target.value)}
         />
       </div>
 
       <div className="filter-group">
-        <label className="filter-label">排序</label>
+        <label className="filter-label" htmlFor="gallery-sort">排序</label>
         <select
+          id="gallery-sort"
           className="filter-select"
           value={filters.sort}
           onChange={e => set("sort", e.target.value as "newest" | "oldest")}
@@ -43,12 +46,14 @@ export default function GalleryFilters({ filters, onChange }: Props) {
       </div>
 
       <div className="filter-group">
-        <label className="filter-label">模式</label>
-        <div className="filter-segmented">
+        <span className="filter-label">模式</span>
+        <div className="filter-segmented" role="group" aria-label="按创作模式筛选">
           {(["all", "generate", "edit"] as const).map(m => (
             <button
+              type="button"
               key={m}
               className={filters.mode === m ? "active" : ""}
+              aria-pressed={filters.mode === m}
               onClick={() => set("mode", m)}
             >
               {m === "all" ? "全部" : m === "generate" ? "生成" : "编辑"}
@@ -58,12 +63,14 @@ export default function GalleryFilters({ filters, onChange }: Props) {
       </div>
 
       <div className="filter-group">
-        <label className="filter-label">比例</label>
-        <div className="filter-chips">
+        <span className="filter-label">比例</span>
+        <div className="filter-chips" role="group" aria-label="按图片比例筛选">
           {RATIO_OPTIONS.map(opt => (
             <button
+              type="button"
               key={String(opt.value)}
               className={`filter-chip ${filters.ratio === opt.value ? "active" : ""}`}
+              aria-pressed={filters.ratio === opt.value}
               onClick={() => set("ratio", opt.value)}
             >
               {opt.label}
@@ -74,7 +81,9 @@ export default function GalleryFilters({ filters, onChange }: Props) {
 
       <div className="filter-group">
         <button
+          type="button"
           className={`filter-fav-toggle ${filters.favOnly ? "active" : ""}`}
+          aria-pressed={filters.favOnly}
           onClick={() => set("favOnly", !filters.favOnly)}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill={filters.favOnly ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2">
