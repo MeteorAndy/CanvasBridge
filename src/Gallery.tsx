@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { readFile } from "@tauri-apps/plugin-fs";
+import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { open } from "@tauri-apps/plugin-dialog";
 import GalleryGrid from "./GalleryGrid";
 import Lightbox from "./Lightbox";
@@ -167,7 +167,6 @@ export default function Gallery({ galleryDir, filters, onEditWith, onGenerateVar
               if (item) {
                 try {
                   const bytes = await readFile(`${galleryDir}/${item.filename}`);
-                  const { writeFile } = await import("@tauri-apps/plugin-fs");
                   await writeFile(`${dir}/${item.filename}`, bytes);
                 } catch { /* skip */ }
               }
