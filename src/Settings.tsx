@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { getPreference, changePreference, type ThemePreference } from "./theme";
 
 interface Config {
   api_key: string;
@@ -21,6 +22,7 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
   const [model, setModel] = useState("");
   const [galleryDir, setGalleryDir] = useState<string | null>(null);
   const [origGalleryDir, setOrigGalleryDir] = useState<string | null>(null);
+  const [themePref, setThemePref] = useState<ThemePreference>(() => getPreference());
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -95,6 +97,38 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
             <button type="button" onClick={pickDir}>选择</button>
           </div>
         </label>
+        <div className="theme-field">
+          <span>主题</span>
+          <div className="theme-options">
+            <label className="theme-option">
+              <input type="radio" name="theme" value="light"
+                checked={themePref === "light"}
+                onChange={() => {
+                  setThemePref("light");
+                  changePreference("light");
+                }} />
+              <span>浅色</span>
+            </label>
+            <label className="theme-option">
+              <input type="radio" name="theme" value="dark"
+                checked={themePref === "dark"}
+                onChange={() => {
+                  setThemePref("dark");
+                  changePreference("dark");
+                }} />
+              <span>深色</span>
+            </label>
+            <label className="theme-option">
+              <input type="radio" name="theme" value="auto"
+                checked={themePref === "auto"}
+                onChange={() => {
+                  setThemePref("auto");
+                  changePreference("auto");
+                }} />
+              <span>跟随系统</span>
+            </label>
+          </div>
+        </div>
         {error && <div className="error">{error}</div>}
         <div className="settings-actions">
           {!isSetup && (
