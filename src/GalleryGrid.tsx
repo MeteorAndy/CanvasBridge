@@ -1,5 +1,6 @@
 import type { DateGroup, HistoryItem } from "./Gallery";
 import GalleryCard from "./GalleryCard";
+import Masonry from "./Masonry";
 
 interface Props {
   groups: DateGroup[];
@@ -16,7 +17,7 @@ export default function GalleryGrid({ groups, thumbs, selected, onSelect, onOpen
       {groups.map(group => (
         <section key={group.label} className="gallery-date-group">
           <h3 className="gallery-date-label">{group.label}</h3>
-          <div className="gallery-masonry">
+          <Masonry>
             {group.items.map(item => (
               <GalleryCard
                 key={item.id}
@@ -28,7 +29,7 @@ export default function GalleryGrid({ groups, thumbs, selected, onSelect, onOpen
                 onLoadThumb={onLoadThumb}
               />
             ))}
-          </div>
+          </Masonry>
         </section>
       ))}
     </div>

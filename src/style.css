@@ -1085,14 +1085,19 @@ button.primary:disabled {
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.gallery-masonry {
-  columns: 3;
-  column-gap: 12px;
+.masonry {
+  --masonry-min: 240px;
+  position: relative;
+  width: 100%;
+  /* set by JS via --masonry-height */
+  min-height: var(--masonry-height, 0px);
+}
+.masonry-item {
+  /* positioned absolutely by Masonry.tsx */
+  will-change: transform;
 }
 
 .gallery-card {
-  break-inside: avoid;
-  margin-bottom: 12px;
   border-radius: var(--radius);
   background: var(--surface);
   border: 1px solid var(--border-subtle);
@@ -1193,6 +1198,7 @@ button.primary:disabled {
   align-items: center;
   max-width: 90vw;
   max-height: 90vh;
+  height: 90vh;
 }
 
 .lightbox-close {
@@ -1227,15 +1233,20 @@ button.primary:disabled {
 .lightbox-next { right: -60px; }
 
 .lightbox-image-wrap {
-  max-width: 85vw;
-  max-height: 70vh;
+  /* take all vertical space the actions + meta leave behind */
+  flex: 1 1 auto;
+  min-height: 0;
+  max-width: 90vw;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   transition: all var(--duration-slow) var(--ease-out);
 }
 .lightbox-image-wrap.zoomed {
-  max-height: 85vh;
+  align-items: flex-start;
   overflow: auto;
   cursor: zoom-out;
 }
@@ -1243,8 +1254,11 @@ button.primary:disabled {
 
 .lightbox-image {
   display: block;
+  /* fill the wrap so the image grows instead of sitting small inside it */
   max-width: 100%;
-  max-height: 70vh;
+  max-height: 100%;
+  width: auto;
+  height: auto;
   object-fit: contain;
 }
 .lightbox-image-wrap.zoomed .lightbox-image {
@@ -1262,6 +1276,7 @@ button.primary:disabled {
 }
 
 .lightbox-actions {
+  flex: 0 0 auto;
   display: flex;
   gap: 4px;
   margin-top: 12px;
@@ -1288,14 +1303,15 @@ button.primary:disabled {
 .lightbox-actions button.danger:hover { color: var(--danger); background: var(--danger-bg); }
 
 .lightbox-meta {
+  flex: 0 0 auto;
   margin-top: 12px;
   padding: 12px 16px;
   background: var(--surface-glass);
   backdrop-filter: blur(8px);
   border-radius: var(--radius);
   border: 1px solid var(--border-subtle);
-  max-width: 600px;
-  width: 100%;
+  /* shrink-wrap content so a long prompt doesn't widen the box beyond the image */
+  max-width: 90vw;
 }
 .lightbox-meta-prompt {
   font-size: 13px;
