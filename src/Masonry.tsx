@@ -136,8 +136,9 @@ export default function Masonry({
           pos && columnCount > 0
             ? {
                 position: "absolute",
-                width: `calc((100% - ${gap * (columnCount - 1)}px) / ${columnCount})`,
-                transform: `translate(${pos.col === 0 ? 0 : `calc(${pos.col} * (100% + ${gap}px) / ${columnCount})`}, ${pos.y}px)`,
+                width: `calc(${100 / columnCount}% - ${(gap * (columnCount - 1)) / columnCount}px)`,
+                left: `calc(${(pos.col * 100) / columnCount}% + ${(pos.col * gap) / columnCount}px)`,
+                transform: `translateY(${pos.y}px)`,
               }
             : { visibility: "hidden" };
         return (
