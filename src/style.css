@@ -215,8 +215,10 @@ input:disabled {
 
 .task-status {
   color: var(--accent);
+  font-family: var(--mono-font);
   font-size: var(--font-label);
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .gear-btn,
@@ -697,10 +699,24 @@ button.primary:active:not(:disabled),
   font-size: var(--font-meta);
 }
 
-.job-progress > div span {
+.job-progress-message {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.job-progress-meta {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.job-progress-meta time {
+  color: var(--text-muted);
+  font-family: var(--mono-font);
 }
 
 .job-progress strong {
@@ -1004,6 +1020,15 @@ button.primary:active:not(:disabled),
   align-items: center;
   justify-content: center;
   padding: clamp(18px, 3vw, 40px);
+}
+
+.error time {
+  display: block;
+  margin-top: 5px;
+  color: inherit;
+  font-family: var(--mono-font);
+  font-size: var(--font-meta);
+  white-space: nowrap;
 }
 
 .job-result-view {
@@ -1560,6 +1585,16 @@ button.primary:active:not(:disabled),
   font-size: 12px;
 }
 
+.settings-feedback {
+  min-width: 0;
+  min-height: var(--control-height);
+  flex: 1 1 auto;
+  overflow: hidden;
+  padding: 8px 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .settings-form > label {
   display: flex;
   flex-direction: column;
@@ -1674,9 +1709,14 @@ button.primary:active:not(:disabled),
 
 .settings-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
   padding-top: 4px;
+}
+
+.settings-actions > button {
+  flex: 0 0 auto;
 }
 
 .settings-actions .primary {
@@ -2412,6 +2452,10 @@ button.primary:active:not(:disabled),
 
   .settings-actions {
     flex-direction: column-reverse;
+  }
+
+  .settings-feedback {
+    width: 100%;
   }
 
   .settings-actions button,

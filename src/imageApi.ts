@@ -66,6 +66,7 @@ export interface ImageJobResponse {
   channel: Channel;
   model: string;
   requested_size: string;
+  duration_ms: number;
   items: JobItemOutcome[];
   notes: string[];
   errors: string[];

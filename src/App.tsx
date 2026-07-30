@@ -36,6 +36,16 @@ function shortText(value: string, max = 72) {
   return text.length > max ? `${text.slice(0, max)}...` : text;
 }
 
+function formatDuration(milliseconds: number) {
+  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const paddedMinutes = String(minutes).padStart(2, "0");
+  const paddedSeconds = String(seconds).padStart(2, "0");
+  return hours > 0 ? `${hours}:${paddedMinutes}:${paddedSeconds}` : `${paddedMinutes}:${paddedSeconds}`;
+}
+
 function ResultImage({ result }: { result: SavedResult }) {
   const [src, setSrc] = useState<string | null>(null);
 
@@ -78,6 +88,9 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState<JobProgress | null>(null);
   const [response, setResponse] = useState<ImageJobResponse | null>(null);
+  const [activeStartedAt, setActiveStartedAt] = useState<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [lastAttemptDurationMs, setLastAttemptDurationMs] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [galleryKey, setGalleryKey] = useState(0);
@@ -128,6 +141,14 @@ export default function App() {
       unlisten?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (activeStartedAt === null) return;
+    const updateElapsed = () => setElapsedMs(performance.now() - activeStartedAt);
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 250);
+    return () => window.clearInterval(timer);
+  }, [activeStartedAt]);
 
   const autoResize = useCallback((element: HTMLTextAreaElement | null) => {
     if (!element) return;
@@ -181,9 +202,25 @@ export default function App() {
     allowFallback,
   });
 
+  const beginTiming = () => {
+    const startedAt = performance.now();
+    setActiveStartedAt(startedAt);
+    setElapsedMs(0);
+    setLastAttemptDurationMs(null);
+    return startedAt;
+  };
+
+  const finishTiming = (startedAt: number, reportedDurationMs?: number) => {
+    const durationMs = reportedDurationMs ?? Math.max(0, performance.now() - startedAt);
+    setActiveStartedAt(null);
+    setElapsedMs(durationMs);
+    setLastAttemptDurationMs(durationMs);
+  };
+
   const runJob = async () => {
     const validationError = validateForm();
     if (validationError) {
+      setLastAttemptDurationMs(null);
       setError(validationError);
       return;
     }
@@ -191,19 +228,22 @@ export default function App() {
     setError("");
     setResponse(null);
     setProgress(null);
-    const startedAt = performance.now();
+    const startedAt = beginTiming();
+    let reportedDurationMs: number | undefined;
     appendLog("info", `${WORKFLOW_LABELS[workflow]} | ${channel.toUpperCase()} | ${shortText(prompt)}`);
     try {
       const result = await invoke<ImageJobResponse>("start_image_job", { request: buildRequest() });
+      reportedDurationMs = result.duration_ms;
       setResponse(result);
       setGalleryKey(key => key + 1);
-      appendLog("info", `${result.status} | ${Math.round(performance.now() - startedAt)}ms | ${result.model}`);
+      appendLog("info", `${result.status} | ${result.duration_ms}ms | ${result.model}`);
       for (const itemError of result.errors) appendLog("error", itemError);
     } catch (jobError) {
       const message = String(jobError);
       setError(message);
       appendLog("error", message);
     } finally {
+      finishTiming(startedAt, reportedDurationMs);
       setLoading(false);
     }
   };
@@ -221,13 +261,18 @@ export default function App() {
     if (!response) return;
     setLoading(true);
     setError("");
+    setProgress(null);
+    const startedAt = beginTiming();
+    let reportedDurationMs: number | undefined;
     try {
       const retried = await invoke<ImageJobResponse>("retry_image_job", { jobId: response.job_id });
+      reportedDurationMs = retried.duration_ms;
       setResponse(retried);
       setGalleryKey(key => key + 1);
     } catch (retryError) {
       setError(String(retryError));
     } finally {
+      finishTiming(startedAt, reportedDurationMs);
       setLoading(false);
     }
   };
@@ -270,7 +315,7 @@ export default function App() {
           <div className="brand-row">
             <div className="brand"><h1>CanvasBridge</h1><p>AIGC 图像工作台</p></div>
             <div className="header-actions">
-              {loading && <span className="task-status">任务进行中</span>}
+              {loading && <time className="task-status" aria-label={`任务已进行 ${formatDuration(elapsedMs)}`}>{formatDuration(elapsedMs)}</time>}
               <button type="button" className="gear-btn" onClick={() => setShowSettings(true)} aria-label="设置" title="设置">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06A1.7 1.7 0 0 0 15 19.4a1.7 1.7 0 0 0-1 .6 1.7 1.7 0 0 0-.4 1V21h-4v-.09A1.7 1.7 0 0 0 8.6 19.4a1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-.6-1 1.7 1.7 0 0 0-1-.4H3v-4h.09A1.7 1.7 0 0 0 4.6 8.6a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-.6 1.7 1.7 0 0 0 .4-1V3h4v.09A1.7 1.7 0 0 0 15.4 4.6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.14.36.36.7.6 1 .27.28.62.43 1 .4h.09v4H21a1.7 1.7 0 0 0-1.6.6Z"/></svg>
                 <span>设置</span>
@@ -324,7 +369,7 @@ export default function App() {
               </button>
               {loading && (
                 <div className="job-progress" role="status">
-                  <div><span>{progress?.message || "正在连接图像服务"}</span><strong>{progress ? `${progress.completed}/${progress.total}` : ""}</strong></div>
+                  <div><span className="job-progress-message">{progress?.message || "正在连接图像服务"}</span><span className="job-progress-meta">{progress && <strong>{progress.completed}/{progress.total}</strong>}<time>已等待 {formatDuration(elapsedMs)}</time></span></div>
                   <progress max={progress?.total || 1} value={progress?.completed || 0} />
                   <button type="button" onClick={() => void cancelJob()}>取消任务</button>
                 </div>
@@ -373,7 +418,7 @@ export default function App() {
                   {maskPaths.length > 0 && outputFormat === "jpeg" && <div className="option-warning">JPEG 不保留透明通道</div>}
                 </div>
               </details>
-              {error && <div className="error" role="alert">{error}</div>}
+              {error && <div className="error" role="alert"><span>{error}</span>{!loading && lastAttemptDurationMs !== null && <time>本次等待 {formatDuration(lastAttemptDurationMs)}</time>}</div>}
             </section>
           ) : (
             <GalleryFilters filters={galleryFilters} onChange={setGalleryFilters} />
@@ -403,7 +448,7 @@ export default function App() {
         ) : response ? (
           <div className="job-result-view">
             <header className="job-result-header">
-              <div><span className={`job-status ${response.status}`}>{response.status === "completed" ? "已完成" : response.status === "partially_completed" ? "部分完成" : response.status === "cancelled" ? "已取消" : "失败"}</span><h2>{WORKFLOW_LABELS[response.workflow]}</h2><p>{response.model} · 请求 {response.requested_size}</p></div>
+              <div><span className={`job-status ${response.status}`}>{response.status === "completed" ? "已完成" : response.status === "partially_completed" ? "部分完成" : response.status === "cancelled" ? "已取消" : "失败"}</span><h2>{WORKFLOW_LABELS[response.workflow]}</h2><p>{response.model} · 请求 {response.requested_size} · 用时 {formatDuration(response.duration_ms)}</p></div>
               {(response.status === "partially_completed" || response.status === "failed") && <button type="button" onClick={() => void retryFailed()} disabled={loading}>重试失败项</button>}
             </header>
             {resultItems.length > 0 && (

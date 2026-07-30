@@ -43,6 +43,10 @@ function verificationLabel(status: string, configured: boolean) {
   return status === "verified" ? "已验证" : "未验证";
 }
 
+function normalizeBaseUrl(value: string) {
+  return value.trim().replace(/\/+$/, "");
+}
+
 export default function Settings({ isSetup, onClose, onSaved }: Props) {
   const [loaded, setLoaded] = useState<PublicConfig>(EMPTY_CONFIG);
   const [baseUrl, setBaseUrl] = useState(EMPTY_CONFIG.base_url);
@@ -67,6 +71,7 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const endpointChanged = normalizeBaseUrl(baseUrl) !== normalizeBaseUrl(loaded.base_url);
 
   useEffect(() => {
     let ignore = false;
@@ -115,17 +120,21 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
     setError("");
     setMessage("");
     try {
+      const keyOverride = (channel === "image2" ? image2Key : grokKey).trim();
+      if (endpointChanged && !keyOverride) {
+        throw new Error("更换 Base URL 后，请填写该服务对应的 API Key 再测试连接");
+      }
       const result = await invoke<ChannelTestResult>("test_channel", {
         channel,
-        keyOverride: channel === "image2" ? image2Key || null : grokKey || null,
-        baseUrl,
+        keyOverride: keyOverride || null,
+        baseUrl: normalizeBaseUrl(baseUrl),
       });
       if (channel === "image2") setImage2Verification("verified");
       else setGrokVerification("verified");
       if (!quiet) setMessage(`${channel === "image2" ? "Image2" : "Grok"}: ${result.message}`);
       return true;
     } catch (testError) {
-      const detail = String(testError);
+      const detail = String(testError).replace(/^Error:\s*/, "");
       if (!quiet) setError(detail);
       throw new Error(detail);
     } finally {
@@ -138,27 +147,27 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
   const validateChangedCredentials = async () => {
     let nextImage2Verification = image2Verification;
     let nextGrokVerification = grokVerification;
-    const image2Changed = Boolean(image2Key) || baseUrl !== loaded.base_url;
+    const image2Changed = Boolean(image2Key.trim()) || endpointChanged;
     if (!deleteImage2Key && image2Changed) {
       try {
         await testConnection("image2", true);
         nextImage2Verification = "verified";
       } catch (testError) {
         const detail = String(testError);
-        if (/凭据无效|分组|看不到/.test(detail) || !acceptUnverified(detail)) throw testError;
+        if (/HTTP (401|403)|API Key|分组|看不到/.test(detail) || !acceptUnverified(detail)) throw testError;
         setImage2Verification("unverified");
         nextImage2Verification = "unverified";
       }
     }
     const grokConfigured = Boolean(grokKey) || loaded.grok_key_configured;
-    const grokChanged = Boolean(grokKey) || (baseUrl !== loaded.base_url && grokConfigured);
+    const grokChanged = Boolean(grokKey.trim()) || (endpointChanged && grokConfigured);
     if (GROK_ENABLED && !deleteGrokKey && grokChanged) {
       try {
         await testConnection("grok", true);
         nextGrokVerification = "verified";
       } catch (testError) {
         const detail = String(testError);
-        if (/凭据无效|分组|看不到/.test(detail) || !acceptUnverified(detail)) throw testError;
+        if (/HTTP (401|403)|API Key|分组|看不到/.test(detail) || !acceptUnverified(detail)) throw testError;
         setGrokVerification("unverified");
         nextGrokVerification = "unverified";
       }
@@ -230,7 +239,7 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
             <legend>凭据</legend>
             <label>
               <span>Image2 Key <small className={`verification ${image2Verification}`}>{verificationLabel(image2Verification, loaded.image2_key_configured || Boolean(image2Key))}</small></span>
-              <div className="credential-row"><input type="password" value={image2Key} onChange={event => { setImage2Key(event.target.value); setDeleteImage2Key(false); setImage2Verification("unverified"); }} placeholder={loaded.image2_key_configured ? "留空则不修改" : "sk-..."} autoComplete="new-password" autoFocus={isSetup} /><button type="button" onClick={() => void testConnection("image2")} disabled={testing !== null || deleteImage2Key}>{testing === "image2" ? "测试中" : "测试"}</button>{loaded.image2_key_configured && <button type="button" className="danger-text" onClick={() => { setDeleteImage2Key(!deleteImage2Key); setImage2Key(""); }}>{deleteImage2Key ? "撤销删除" : "删除"}</button>}</div>
+              <div className="credential-row"><input type="password" value={image2Key} onChange={event => { setImage2Key(event.target.value); setDeleteImage2Key(false); setImage2Verification("unverified"); }} placeholder={endpointChanged ? "请输入当前服务对应的 Key" : loaded.image2_key_configured ? "留空则不修改" : "sk-..."} autoComplete="new-password" autoFocus={isSetup} /><button type="button" onClick={() => void testConnection("image2")} disabled={testing !== null || deleteImage2Key}>{testing === "image2" ? "测试中" : "测试"}</button>{loaded.image2_key_configured && <button type="button" className="danger-text" onClick={() => { setDeleteImage2Key(!deleteImage2Key); setImage2Key(""); }}>{deleteImage2Key ? "撤销删除" : "删除"}</button>}</div>
             </label>
             {GROK_ENABLED && <label>
               <span>Grok Key <small className={`verification ${grokVerification}`}>{verificationLabel(grokVerification, loaded.grok_key_configured || Boolean(grokKey))}</small></span>
@@ -257,9 +266,11 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
             </div>
           </div>
 
-          {message && <div className="settings-message" role="status">{message}</div>}
-          {error && <div className="error" role="alert">{error}</div>}
-          <div className="settings-actions">{!isSetup && <button type="button" className="settings-cancel" onClick={onClose} disabled={saving}>关闭</button>}<button type="submit" className="primary" disabled={saving}>{saving ? "正在保存..." : "保存设置"}</button></div>
+          <div className="settings-actions">
+            {(message || error) && <div className={`settings-feedback ${error ? "error" : "settings-message"}`} role={error ? "alert" : "status"} title={error || message}>{error || message}</div>}
+            {!isSetup && <button type="button" className="settings-cancel" onClick={onClose} disabled={saving}>关闭</button>}
+            <button type="submit" className="primary" disabled={saving}>{saving ? "正在保存..." : "保存设置"}</button>
+          </div>
         </form>
       )}
     </section>

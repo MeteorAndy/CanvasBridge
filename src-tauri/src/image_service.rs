@@ -12,7 +12,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
 
@@ -115,6 +115,7 @@ pub struct ImageJobResponse {
     pub channel: Channel,
     pub model: String,
     pub requested_size: String,
+    pub duration_ms: u64,
     pub items: Vec<JobItemOutcome>,
     pub notes: Vec<String>,
     pub errors: Vec<String>,
@@ -1595,6 +1596,7 @@ fn persist_job_start(prepared: &PreparedJob) -> Result<gallery::JobRecord, Strin
         status: "running".into(),
         created_at: now.clone(),
         updated_at: now,
+        duration_ms: None,
         source_paths: prepared.request.input_paths.clone(),
         mask_path: prepared.request.mask_path.clone(),
         request: serde_json::to_value(&prepared.request).unwrap_or(Value::Null),
@@ -1691,6 +1693,7 @@ async fn run_job_inner(
     cancelled: Arc<AtomicBool>,
     app: &AppHandle,
 ) -> Result<ImageJobResponse, String> {
+    let started_at = Instant::now();
     let config = config::read_config()?;
     let prepared = prepare(request, config, job_id.clone(), cancelled)?;
     let mut job_record = persist_job_start(&prepared)?;
@@ -1860,6 +1863,8 @@ async fn run_job_inner(
     .to_string();
     job_record.status = status.clone();
     job_record.updated_at = chrono::Utc::now().to_rfc3339();
+    let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    job_record.duration_ms = Some(duration_ms);
     job_record.notes = all_notes.clone();
     job_record.errors = all_errors.clone();
     job_record.result_ids = outcomes
@@ -1885,6 +1890,7 @@ async fn run_job_inner(
         channel: prepared.request.channel,
         model: prepared.model,
         requested_size: prepared.requested_size,
+        duration_ms,
         items: outcomes,
         notes: all_notes,
         errors: all_errors,
@@ -1899,6 +1905,27 @@ pub struct ChannelTestResult {
     pub message: String,
 }
 
+fn normalize_test_key(key_override: Option<String>) -> Option<String> {
+    key_override
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn credential_rejection_message(base_url: &str, status: u16) -> String {
+    let service = reqwest::Url::parse(base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| base_url.to_string());
+    match status {
+        401 => format!(
+            "当前服务 {service} 未接受该 API Key（HTTP 401）。请确认 Base URL 与 Key 来自同一服务"
+        ),
+        _ => {
+            format!("当前服务 {service} 拒绝该 API Key 的访问权限（HTTP {status}）。请检查账号权限")
+        }
+    }
+}
+
 pub async fn test_channel(
     channel: Channel,
     key_override: Option<String>,
@@ -1908,10 +1935,10 @@ pub async fn test_channel(
     if let Some(base_url) = base_url.filter(|value| !value.trim().is_empty()) {
         config.base_url = base_url.trim().trim_end_matches('/').into();
     }
-    let key = key_override
-        .filter(|value| !value.trim().is_empty())
-        .or(config::read_credential(channel)?)
-        .ok_or("请先输入或保存 API Key")?;
+    let key = match normalize_test_key(key_override) {
+        Some(key) => key,
+        None => config::read_credential(channel)?.ok_or("请先输入或保存 API Key")?,
+    };
     let client = build_client(&config)?;
     let response = client
         .get(endpoint(&config.base_url, "/v1/models"))
@@ -1925,7 +1952,7 @@ pub async fn test_channel(
         .await
         .map_err(|e| format!("读取模型列表失败: {e}"))?;
     if matches!(status, 401 | 403) {
-        return Err(format!("凭据无效或分组无权访问（HTTP {status}）"));
+        return Err(credential_rejection_message(&config.base_url, status));
     }
     if !(200..300).contains(&status) {
         return Err(format!(
@@ -2028,6 +2055,22 @@ mod tests {
             endpoint("https://example.test/v1", "/v1/images/generations"),
             "https://example.test/v1/images/generations"
         );
+    }
+
+    #[test]
+    fn trims_key_overrides_before_building_authorization_header() {
+        assert_eq!(
+            normalize_test_key(Some("  sk-test-key\r\n".into())),
+            Some("sk-test-key".into())
+        );
+        assert_eq!(normalize_test_key(Some(" \t ".into())), None);
+    }
+
+    #[test]
+    fn credential_rejection_names_the_configured_service() {
+        let message = credential_rejection_message("https://api.example.test/v1", 401);
+        assert!(message.contains("api.example.test"));
+        assert!(message.contains("Base URL 与 Key 来自同一服务"));
     }
 
     #[test]

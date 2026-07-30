@@ -108,6 +108,8 @@ pub struct JobRecord {
     pub created_at: String,
     pub updated_at: String,
     #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
     pub source_paths: Vec<String>,
     #[serde(default)]
     pub mask_path: Option<String>,
@@ -184,6 +186,7 @@ fn migrate_legacy(index: &mut GalleryIndex) {
                 status: "completed".into(),
                 created_at: item.created_at.clone(),
                 updated_at: now.clone(),
+                duration_ms: None,
                 source_paths: Vec::new(),
                 mask_path: None,
                 request: serde_json::Value::Null,
@@ -339,6 +342,7 @@ mod tests {
         assert_eq!(index.jobs.len(), 1);
         assert_eq!(index.items[0].job_id, "legacy_old");
         assert!(!index.items[0].favorite);
+        assert_eq!(index.jobs[0].duration_ms, None);
     }
 
     #[test]
