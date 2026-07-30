@@ -15,6 +15,7 @@
     <a href="#interface-preview">Interface Preview</a> ·
     <a href="#features">Features</a> ·
     <a href="#download-and-usage">Download</a> ·
+    <a href="#personal-referral-and-rebate-disclosure">Referral Disclosure</a> ·
     <a href="#local-development">Development</a> ·
     <a href="#contributing">Contributing</a>
   </p>
@@ -23,7 +24,7 @@
 CanvasBridge turns GPT-Image-2 generation, editing, batch processing, and result management into a complete native desktop workflow. It connects to relay services that expose OpenAI-compatible image APIs, allowing creators to work without running Python, maintaining an MCP server, or writing API integration code.
 
 > [!IMPORTANT]
-> CanvasBridge is an independent third-party project. It is not affiliated with, operated by, representative of, or endorsed by MicuAPI. Before using any API provider, review its pricing, content policy, and data-handling terms.
+> CanvasBridge is an independent third-party project. It is not affiliated with, operated by, an agent or representative of, or endorsed by MicuAPI. This document contains one clearly disclosed personal referral link that may provide a rebate to the author. Before using any API provider, review its pricing, content policy, and data-handling terms.
 
 ## Interface Preview
 
@@ -125,6 +126,13 @@ The Base URL may be a service root or end in `/v1`; CanvasBridge avoids duplicat
 > [!WARNING]
 > Real image requests may be billable. CanvasBridge does not provide API credit and does not replace the provider's billing or content-moderation policies.
 
+## Personal Referral and Rebate Disclosure
+
+If you are looking for a relay service that supports GPT-Image-2, you may evaluate MicuAPI independently. If you decide to use it, you may register through the author's [personal MicuAPI referral link](https://www.micuapi.ai/register?aff=NlKy).
+
+> [!NOTE]
+> **Transparent disclosure:** if a user registers and adds credit through the link above, the project author may receive a promotional rebate from MicuAPI. The link is therefore a referral link with a potential financial benefit to the author. This is solely a personal recommendation based on the author's own usage; it is not a warranty, official recommendation, or requirement of CanvasBridge. Apart from this disclosed referral rebate, neither the author nor CanvasBridge has any other financial or commercial relationship with MicuAPI, including affiliation, partnership, agency, representation, or endorsement. Using the link is entirely optional, does not affect any CanvasBridge feature, and CanvasBridge remains compatible with other supported providers.
+
 ## API Compatibility
 
 The relay service must implement the relevant OpenAI-style endpoints:
@@ -199,7 +207,7 @@ CanvasBridge/
 
 CanvasBridge's request routing, size handling, retry/fallback, and result-persistence strategies were informed by the processing logic presented in the [Micu Image MCP documentation](https://docs.micuapi.ai/tools#micu-image-mcp) and [Subaru486desuwa/micu-image-mcp](https://github.com/Subaru486desuwa/micu-image-mcp).
 
-CanvasBridge implements these desktop capabilities in its own React/Rust/Tauri architecture. It does not embed, start, or distribute their Python/MCP runtime. The author is only a user of related services; CanvasBridge has no official partnership with or authorization from MicuAPI or the referenced repository.
+CanvasBridge implements these desktop capabilities in its own React/Rust/Tauri architecture. It does not embed, start, or distribute their Python/MCP runtime. Apart from the personal referral rebate disclosed above, neither the author nor CanvasBridge has any other commercial or financial relationship with MicuAPI or the referenced repository, and there is no official partnership or authorization.
 
 ## Contributing
 

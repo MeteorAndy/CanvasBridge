@@ -15,6 +15,7 @@
     <a href="#界面预览">界面预览</a> ·
     <a href="#功能概览">功能概览</a> ·
     <a href="#下载与使用">下载与使用</a> ·
+    <a href="#服务推荐与返利披露">服务推荐</a> ·
     <a href="#本地开发">本地开发</a> ·
     <a href="#贡献">贡献</a>
   </p>
@@ -23,7 +24,7 @@
 CanvasBridge 将 GPT-Image-2 的生成、编辑、批处理和结果管理整理成一套完整的原生桌面流程。它可以连接提供 OpenAI 兼容图像接口的中转服务，让用户无需运行 Python、MCP Server 或编写 API 调用代码，也能完成日常 AIGC 图片创作。
 
 > [!IMPORTANT]
-> CanvasBridge 是独立第三方项目，与 MicuAPI 不存在隶属、合作、代表或背书关系。使用任何 API 服务前，请自行确认其计费、内容政策与数据处理条款。
+> CanvasBridge 是独立第三方项目，与 MicuAPI 不存在隶属、合作、代理、代表或背书关系。本文包含一处已明确披露的个人推荐返利链接；使用任何 API 服务前，请自行确认其计费、内容政策与数据处理条款。
 
 ## 界面预览
 
@@ -125,6 +126,13 @@ Base URL 可以填写服务根地址或以 `/v1` 结尾的地址，CanvasBridge 
 > [!WARNING]
 > 真实图片请求可能产生费用。CanvasBridge 不提供 API 额度，也不会代替服务商进行计费或内容审核。
 
+## 服务推荐与返利披露
+
+如果你正在寻找支持 GPT-Image-2 的中转服务，可以自行评估 MicuAPI。决定使用该服务时，可选择通过作者的[个人推荐链接注册 MicuAPI](https://www.micuapi.ai/register?aff=NlKy)。
+
+> [!NOTE]
+> **透明披露：**当用户通过上述链接注册并充值后，项目作者可能获得 MicuAPI 提供的一定推广返点，因此该链接属于带有经济收益的推荐链接。本推荐仅代表作者个人使用体验，不构成 CanvasBridge 对该服务的保证、官方推荐或强制要求。除这项已公开的推荐返点外，作者本人及 CanvasBridge 项目与 MicuAPI 不存在其他利益往来，也不存在隶属、合作、代理、代表或背书关系。是否使用该链接完全自愿；不使用该链接不会影响 CanvasBridge 的任何功能，项目也可以连接其他兼容服务。
+
 ## 接口兼容性
 
 中转服务至少需要提供下列 OpenAI 风格端点中的相应能力：
@@ -199,7 +207,7 @@ CanvasBridge/
 
 CanvasBridge 的请求路由、尺寸处理、重试降级和结果保存策略，借鉴了 [Micu Image MCP 文档](https://docs.micuapi.ai/tools#micu-image-mcp) 与 [Subaru486desuwa/micu-image-mcp](https://github.com/Subaru486desuwa/micu-image-mcp) 展示的处理逻辑。
 
-CanvasBridge 使用自己的 React/Rust/Tauri 架构实现这些桌面能力，不嵌入、不启动也不分发其 Python/MCP 运行时。项目作者只是相关服务的普通用户；CanvasBridge 与 MicuAPI 及上述仓库均不存在官方合作或授权关系。
+CanvasBridge 使用自己的 React/Rust/Tauri 架构实现这些桌面能力，不嵌入、不启动也不分发其 Python/MCP 运行时。除前文已公开的个人推荐返点外，项目作者及 CanvasBridge 与 MicuAPI 或上述仓库不存在其他商业或利益关系，也不存在官方合作或授权关系。
 
 ## 贡献
 
