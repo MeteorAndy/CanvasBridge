@@ -9,11 +9,14 @@
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-34A853?style=flat-square" alt="MIT License" /></a>
   </p>
   <p>
+    <strong>简体中文</strong> · <a href="./README_EN.md">English</a>
+  </p>
+  <p>
     <a href="#界面预览">界面预览</a> ·
     <a href="#功能概览">功能概览</a> ·
     <a href="#下载与使用">下载与使用</a> ·
     <a href="#本地开发">本地开发</a> ·
-    <a href="#english">English</a>
+    <a href="#贡献">贡献</a>
   </p>
 </div>
 
@@ -187,6 +190,7 @@ CanvasBridge/
 ├─ src-tauri/icons/        桌面与安装包图标
 ├─ docs/adr/               关键技术决策记录
 ├─ docs/images/            README 实际界面截图
+├─ README_EN.md            完整英文说明
 ├─ DESIGN.md               项目 UI 设计规范
 └─ CONTEXT.md              领域术语与行为边界
 ```
@@ -204,24 +208,3 @@ CanvasBridge 使用自己的 React/Rust/Tauri 架构实现这些桌面能力，�
 ## 许可证
 
 本项目基于 [MIT License](./LICENSE) 开源。
-
----
-
-## English
-
-CanvasBridge is an independent Windows desktop AIGC workbench for nontechnical creators using GPT-Image-2 through OpenAI-compatible relay services. It provides text-to-image generation, single-image editing, batch editing, multi-reference generation, automatic model and size routing, elapsed-time tracking, cancellation, retries, explicit fallback metadata, partial-result preservation, and a local gallery.
-
-API keys are stored in the Windows credential vault. Network requests, image validation, format conversion, and result persistence are handled by the native Rust backend rather than the WebView.
-
-Download a Windows installer from [Releases](https://github.com/MeteorAndy/CanvasBridge/releases), or build from source:
-
-```bash
-git clone https://github.com/MeteorAndy/CanvasBridge.git
-cd CanvasBridge
-pnpm install
-pnpm tauri dev
-```
-
-CanvasBridge is an independent third-party project. It is not affiliated with, operated by, representative of, or endorsed by MicuAPI. Its routing and image-processing behavior was informed by the logic documented by [Micu Image MCP](https://docs.micuapi.ai/tools#micu-image-mcp) and [Subaru486desuwa/micu-image-mcp](https://github.com/Subaru486desuwa/micu-image-mcp); the implementation is native CanvasBridge code and does not embed or run their Python/MCP runtime.
-
-Licensed under the [MIT License](./LICENSE). Real image requests may be billable; repository tests do not call the image API.
