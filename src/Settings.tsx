@@ -233,6 +233,8 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
 
       {loading ? <div className="settings-status"><span className="loading-spinner loading-spinner-small" /><p>正在读取设置...</p></div> : (
         <form className="settings-form" onSubmit={event => void handleSubmit(event)}>
+          <div className="settings-grid">
+            <div className="settings-column">
           <fieldset className="settings-section">
             <legend>服务</legend>
             <label><span>Base URL</span><input value={baseUrl} onChange={event => { setBaseUrl(event.target.value); setImage2Verification("unverified"); setGrokVerification("unverified"); }} placeholder="https://www.micuapi.ai" /></label>
@@ -251,7 +253,9 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
               <div className="credential-row"><input type="password" value={grokKey} onChange={event => { setGrokKey(event.target.value); setDeleteGrokKey(false); setGrokVerification("unverified"); }} placeholder={loaded.grok_key_configured ? "留空则不修改" : "sk-..."} autoComplete="new-password" /><button type="button" onClick={() => void testConnection("grok")} disabled={testing !== null || (!grokKey && !loaded.grok_key_configured) || deleteGrokKey}>{testing === "grok" ? "测试中" : "测试"}</button>{loaded.grok_key_configured && <button type="button" className="danger-text" onClick={() => { setDeleteGrokKey(!deleteGrokKey); setGrokKey(""); }}>{deleteGrokKey ? "撤销删除" : "删除"}</button>}</div>
             </label>
           </fieldset>
+            </div>
 
+            <div className="settings-column">
           <fieldset className="settings-section">
             <legend>文件与网络</legend>
             <label><span>图库目录</span><div className="dir-picker"><span className="dir-path">{galleryDir || "未设置"}</span><button type="button" onClick={() => void chooseGallery()}>选择</button></div></label>
@@ -262,7 +266,9 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
             <label className="checkbox-label"><input type="checkbox" checked={allowFakeIp} onChange={event => setAllowFakeIp(event.target.checked)} />可信 CDN 允许 fake-ip</label>
             <label className="checkbox-label"><input type="checkbox" checked={allowFallback} onChange={event => setAllowFallback(event.target.checked)} />失败时允许降级</label>
           </fieldset>
+            </div>
 
+            <div className="settings-column settings-appearance-column">
           <fieldset className="theme-field"><legend>主题 <span>立即生效</span></legend><div className="theme-options">{(["light", "dark", "auto"] as ThemePreference[]).map(item => <label className="theme-option" key={item}><input type="radio" name="theme" checked={themePreference === item} onChange={() => setTheme(item)} /><span>{item === "light" ? "浅色" : item === "dark" ? "深色" : "跟随系统"}</span></label>)}</div></fieldset>
 
           <fieldset className="accent-field">
@@ -283,6 +289,8 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
               ))}
             </div>
           </fieldset>
+            </div>
+          </div>
 
           {message && <div className="settings-message" role="status">{message}</div>}
           {error && <div className="error" role="alert">{error}</div>}
