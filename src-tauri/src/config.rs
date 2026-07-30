@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
-const CREDENTIAL_SERVICE: &str = "com.gptimage2.app";
+const STORAGE_ID: &str = "io.canvasbridge.desktop";
+const LEGACY_STORAGE_ID: &str = "com.gptimage2.app";
 const IMAGE2_CREDENTIAL: &str = "image2-api-key";
 const GROK_CREDENTIAL: &str = "grok-api-key";
 
@@ -148,7 +149,7 @@ pub fn default_gallery_path() -> PathBuf {
     dirs::picture_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Pictures")))
         .unwrap_or_else(std::env::temp_dir)
-        .join("micu-out")
+        .join("CanvasBridge")
 }
 
 fn default_gallery_dir() -> Option<String> {
@@ -171,22 +172,37 @@ fn validate_base_url(value: &str) -> Result<String, String> {
 }
 
 fn config_path() -> Result<PathBuf, String> {
-    let dir = dirs::config_dir()
-        .ok_or("无法定位系统配置目录")?
-        .join(CREDENTIAL_SERVICE);
+    let root = dirs::config_dir().ok_or("无法定位系统配置目录")?;
+    let dir = root.join(STORAGE_ID);
     fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败: {e}"))?;
-    Ok(dir.join("config.json"))
+    let path = dir.join("config.json");
+    if !path.exists() {
+        let legacy_path = root.join(LEGACY_STORAGE_ID).join("config.json");
+        if legacy_path.exists() {
+            fs::copy(legacy_path, &path).map_err(|e| format!("迁移旧版配置失败: {e}"))?;
+        }
+    }
+    Ok(path)
 }
 
-fn credential_entry(channel: Channel) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(CREDENTIAL_SERVICE, channel.credential_name())
+fn credential_entry(service: &str, channel: Channel) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, channel.credential_name())
         .map_err(|e| format!("访问系统凭据库失败: {e}"))
 }
 
 pub fn read_credential(channel: Channel) -> Result<Option<String>, String> {
-    match credential_entry(channel)?.get_password() {
+    match credential_entry(STORAGE_ID, channel)?.get_password() {
         Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
-        Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+        Ok(_) | Err(keyring::Error::NoEntry) => {
+            match credential_entry(LEGACY_STORAGE_ID, channel)?.get_password() {
+                Ok(value) if !value.trim().is_empty() => {
+                    let _ = credential_entry(STORAGE_ID, channel)?.set_password(&value);
+                    Ok(Some(value))
+                }
+                Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(format!("读取旧版系统凭据失败: {e}")),
+            }
+        }
         Err(e) => Err(format!("读取系统凭据失败: {e}")),
     }
 }
@@ -196,16 +212,19 @@ pub fn write_credential(channel: Channel, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err("API Key 不能为空".into());
     }
-    credential_entry(channel)?
+    credential_entry(STORAGE_ID, channel)?
         .set_password(value)
         .map_err(|e| format!("保存系统凭据失败: {e}"))
 }
 
 pub fn delete_credential(channel: Channel) -> Result<(), String> {
-    match credential_entry(channel)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(format!("删除系统凭据失败: {e}")),
+    for service in [STORAGE_ID, LEGACY_STORAGE_ID] {
+        match credential_entry(service, channel)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(e) => return Err(format!("删除系统凭据失败: {e}")),
+        }
     }
+    Ok(())
 }
 
 pub fn read_config() -> Result<AppConfig, String> {

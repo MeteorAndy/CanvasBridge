@@ -2,6 +2,8 @@ export type Workflow = "generate" | "edit" | "batch_edit" | "multi_reference";
 export type Channel = "image2" | "grok";
 export type JobStatus = "completed" | "partially_completed" | "failed" | "cancelled";
 
+export const GROK_ENABLED = false;
+
 export interface PublicConfig {
   base_url: string;
   image2_model: string;

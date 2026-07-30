@@ -2,21 +2,11 @@ import { useEffect, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  changeAccentPreference,
   changePreference,
-  getAccentPreference,
   getPreference,
-  type AccentPreference,
   type ThemePreference,
 } from "./theme";
-import type { Channel, PublicConfig } from "./imageApi";
-
-const ACCENT_OPTIONS: { value: AccentPreference; label: string }[] = [
-  { value: "teal", label: "青绿" },
-  { value: "blue", label: "海蓝" },
-  { value: "violet", label: "紫罗兰" },
-  { value: "rose", label: "玫红" },
-];
+import { GROK_ENABLED, type Channel, type PublicConfig } from "./imageApi";
 
 interface Props {
   isSetup: boolean;
@@ -72,7 +62,6 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
   const [trustedHosts, setTrustedHosts] = useState("oss.filenest.top");
   const [allowFakeIp, setAllowFakeIp] = useState(true);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => getPreference());
-  const [accentPreference, setAccentPreference] = useState<AccentPreference>(() => getAccentPreference());
   const [testing, setTesting] = useState<Channel | null>(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -163,7 +152,7 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
     }
     const grokConfigured = Boolean(grokKey) || loaded.grok_key_configured;
     const grokChanged = Boolean(grokKey) || (baseUrl !== loaded.base_url && grokConfigured);
-    if (!deleteGrokKey && grokChanged) {
+    if (GROK_ENABLED && !deleteGrokKey && grokChanged) {
       try {
         await testConnection("grok", true);
         nextGrokVerification = "verified";
@@ -219,16 +208,11 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
     changePreference(next);
   };
 
-  const setAccent = (next: AccentPreference) => {
-    setAccentPreference(next);
-    changeAccentPreference(next);
-  };
-
   const content = (
     <section className={isSetup ? "settings-setup" : "settings-modal"} role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <header className="settings-header">
         <div><h2 id="settings-title">{isSetup ? "连接图像服务" : "设置"}</h2>{isSetup && <p>Image2 通道</p>}</div>
-        {!isSetup && <button type="button" className="settings-close" onClick={onClose} aria-label="关闭设置" title="关闭">×</button>}
+        {!isSetup && <button type="button" className="settings-close" onClick={onClose} aria-label="关闭设置" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>}
       </header>
 
       {loading ? <div className="settings-status"><span className="loading-spinner loading-spinner-small" /><p>正在读取设置...</p></div> : (
@@ -237,9 +221,9 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
             <div className="settings-column">
           <fieldset className="settings-section">
             <legend>服务</legend>
-            <label><span>Base URL</span><input value={baseUrl} onChange={event => { setBaseUrl(event.target.value); setImage2Verification("unverified"); setGrokVerification("unverified"); }} placeholder="https://www.micuapi.ai" /></label>
+            <label><span>Base URL</span><input value={baseUrl} onChange={event => { setBaseUrl(event.target.value); setImage2Verification("unverified"); if (GROK_ENABLED) setGrokVerification("unverified"); }} placeholder="https://www.micuapi.ai" /></label>
             <label><span>Image2 模型</span><input value={image2Model} onChange={event => setImage2Model(event.target.value)} /></label>
-            <label><span>Grok 模型</span><input value={grokModel} onChange={event => setGrokModel(event.target.value)} /></label>
+            {GROK_ENABLED && <label><span>Grok 模型</span><input value={grokModel} onChange={event => setGrokModel(event.target.value)} /></label>}
           </fieldset>
 
           <fieldset className="settings-section credential-section">
@@ -248,10 +232,10 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
               <span>Image2 Key <small className={`verification ${image2Verification}`}>{verificationLabel(image2Verification, loaded.image2_key_configured || Boolean(image2Key))}</small></span>
               <div className="credential-row"><input type="password" value={image2Key} onChange={event => { setImage2Key(event.target.value); setDeleteImage2Key(false); setImage2Verification("unverified"); }} placeholder={loaded.image2_key_configured ? "留空则不修改" : "sk-..."} autoComplete="new-password" autoFocus={isSetup} /><button type="button" onClick={() => void testConnection("image2")} disabled={testing !== null || deleteImage2Key}>{testing === "image2" ? "测试中" : "测试"}</button>{loaded.image2_key_configured && <button type="button" className="danger-text" onClick={() => { setDeleteImage2Key(!deleteImage2Key); setImage2Key(""); }}>{deleteImage2Key ? "撤销删除" : "删除"}</button>}</div>
             </label>
-            <label>
+            {GROK_ENABLED && <label>
               <span>Grok Key <small className={`verification ${grokVerification}`}>{verificationLabel(grokVerification, loaded.grok_key_configured || Boolean(grokKey))}</small></span>
               <div className="credential-row"><input type="password" value={grokKey} onChange={event => { setGrokKey(event.target.value); setDeleteGrokKey(false); setGrokVerification("unverified"); }} placeholder={loaded.grok_key_configured ? "留空则不修改" : "sk-..."} autoComplete="new-password" /><button type="button" onClick={() => void testConnection("grok")} disabled={testing !== null || (!grokKey && !loaded.grok_key_configured) || deleteGrokKey}>{testing === "grok" ? "测试中" : "测试"}</button>{loaded.grok_key_configured && <button type="button" className="danger-text" onClick={() => { setDeleteGrokKey(!deleteGrokKey); setGrokKey(""); }}>{deleteGrokKey ? "撤销删除" : "删除"}</button>}</div>
-            </label>
+            </label>}
           </fieldset>
             </div>
 
@@ -259,7 +243,7 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
           <fieldset className="settings-section">
             <legend>文件与网络</legend>
             <label><span>图库目录</span><div className="dir-picker"><span className="dir-path">{galleryDir || "未设置"}</span><button type="button" onClick={() => void chooseGallery()}>选择</button></div></label>
-            <label><span>Grok 尺寸处理</span><select value={grokSizeMode} onChange={event => setGrokSizeMode(event.target.value as PublicConfig["grok_size_mode"])}><option value="contain">完整适配</option><option value="cover">居中裁切</option><option value="stretch">拉伸</option><option value="backend">保留后端尺寸</option></select></label>
+            {GROK_ENABLED && <label><span>Grok 尺寸处理</span><select value={grokSizeMode} onChange={event => setGrokSizeMode(event.target.value as PublicConfig["grok_size_mode"])}><option value="contain">完整适配</option><option value="cover">居中裁切</option><option value="stretch">拉伸</option><option value="backend">保留后端尺寸</option></select></label>}
             <label><span>响应策略</span><select value={responseFormat} onChange={event => setResponseFormat(event.target.value as PublicConfig["response_format"])}><option value="auto">URL 优先</option><option value="url">仅 URL</option><option value="b64_json">仅 base64</option></select></label>
             <label><span>可信 CDN</span><input value={trustedHosts} onChange={event => setTrustedHosts(event.target.value)} placeholder="oss.filenest.top" /></label>
             <label className="checkbox-label"><input type="checkbox" checked={useShellProxy} onChange={event => setUseShellProxy(event.target.checked)} />使用系统或环境代理</label>
@@ -270,25 +254,6 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
 
             <div className="settings-column settings-appearance-column">
           <fieldset className="theme-field"><legend>主题 <span>立即生效</span></legend><div className="theme-options">{(["light", "dark", "auto"] as ThemePreference[]).map(item => <label className="theme-option" key={item}><input type="radio" name="theme" checked={themePreference === item} onChange={() => setTheme(item)} /><span>{item === "light" ? "浅色" : item === "dark" ? "深色" : "跟随系统"}</span></label>)}</div></fieldset>
-
-          <fieldset className="accent-field">
-            <legend>主色调 <span>立即生效</span></legend>
-            <div className="accent-options">
-              {ACCENT_OPTIONS.map(option => (
-                <label className="accent-option" key={option.value}>
-                  <input
-                    className="sr-only"
-                    type="radio"
-                    name="accent"
-                    checked={accentPreference === option.value}
-                    onChange={() => setAccent(option.value)}
-                  />
-                  <span className={`accent-swatch accent-swatch-${option.value}`} aria-hidden="true" />
-                  <span>{option.label}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
             </div>
           </div>
 

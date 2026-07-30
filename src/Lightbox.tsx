@@ -10,7 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile } from "@tauri-apps/plugin-fs";
 import { historyItemPath, RATIO_LABELS, type HistoryItem } from "./Gallery";
-import { WORKFLOW_LABELS } from "./imageApi";
+import { GROK_ENABLED, WORKFLOW_LABELS } from "./imageApi";
 
 interface Props {
   items: HistoryItem[];
@@ -419,8 +419,8 @@ export default function Lightbox({
           )}
           <div className="lightbox-meta-params">
             <span>{WORKFLOW_LABELS[item.mode] ?? item.mode}</span>
-            <span>{item.channel === "image2" ? "Image2" : "Grok"}</span>
-            <span>{item.model}</span>
+            <span>{item.channel === "image2" ? "Image2" : GROK_ENABLED ? "Grok" : "已停用通道"}</span>
+            {(item.channel === "image2" || GROK_ENABLED) && <span>{item.model}</span>}
             {item.params.ratio > 0 && <span>{RATIO_LABELS[item.params.ratio]}</span>}
             <span>{item.requested_size || item.params.size}</span>
             {item.actual_size && item.actual_size !== item.requested_size && <span>实际 {item.actual_size}</span>}

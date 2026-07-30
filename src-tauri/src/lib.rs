@@ -7,6 +7,15 @@ use config::Channel;
 use image_service::{ImageJobRequest, ImageJobResponse, JobManager};
 use tauri::{AppHandle, State};
 
+const GROK_ENABLED: bool = false;
+
+fn ensure_channel_enabled(channel: Channel) -> Result<(), String> {
+    if !GROK_ENABLED && channel == Channel::Grok {
+        return Err("该图像通道当前不可用".into());
+    }
+    Ok(())
+}
+
 fn gallery_dir() -> Result<String, String> {
     Ok(config::read_config()?.gallery_dir.unwrap_or_else(|| {
         config::default_gallery_path()
@@ -37,6 +46,7 @@ async fn test_channel(
     key_override: Option<String>,
     base_url: Option<String>,
 ) -> Result<image_service::ChannelTestResult, String> {
+    ensure_channel_enabled(channel)?;
     image_service::test_channel(channel, key_override, base_url).await
 }
 
@@ -51,6 +61,7 @@ async fn start_image_job(
     manager: State<'_, JobManager>,
     app: AppHandle,
 ) -> Result<ImageJobResponse, String> {
+    ensure_channel_enabled(request.channel)?;
     image_service::run_job(request, &manager, &app).await
 }
 
@@ -69,6 +80,7 @@ async fn retry_image_job(
     let job = gallery::get_job(&dir, &job_id)?;
     let mut request: ImageJobRequest = serde_json::from_value(job.request)
         .map_err(|_| "该历史任务来自旧版，缺少可重试参数".to_string())?;
+    ensure_channel_enabled(request.channel)?;
     let failed: Vec<_> = job
         .items
         .iter()
@@ -180,4 +192,18 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grok_channel_is_disabled() {
+        assert_eq!(
+            ensure_channel_enabled(Channel::Grok),
+            Err("该图像通道当前不可用".into())
+        );
+        assert_eq!(ensure_channel_enabled(Channel::Image2), Ok(()));
+    }
 }

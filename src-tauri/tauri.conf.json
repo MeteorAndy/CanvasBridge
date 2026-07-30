@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "GPT-Image-2",
+  "productName": "CanvasBridge",
   "version": "0.1.0",
-  "identifier": "com.gptimage2.app",
+  "identifier": "io.canvasbridge.desktop",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
@@ -12,9 +12,11 @@
   "app": {
     "windows": [
       {
-        "title": "GPT Image 2",
+        "title": "CanvasBridge",
         "width": 1100,
         "height": 750,
+        "minWidth": 820,
+        "minHeight": 620,
         "resizable": true,
         "fullscreen": false
       }

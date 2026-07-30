@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { HistoryItem } from "./Gallery";
 import { RATIO_LABELS } from "./Gallery";
-import { WORKFLOW_LABELS } from "./imageApi";
+import { GROK_ENABLED, WORKFLOW_LABELS } from "./imageApi";
 
 interface Props {
   item: HistoryItem;
@@ -56,7 +56,7 @@ export default function GalleryCard({ item, thumb, isSelected, onSelect, onOpen,
           <p className="gallery-card-prompt">{item.prompt}</p>
           <div className="gallery-card-tags">
             <span className="tag tag-mode">{WORKFLOW_LABELS[item.mode] ?? item.mode}</span>
-            <span className="tag">{item.channel === "image2" ? "Image2" : "Grok"}</span>
+            <span className="tag">{item.channel === "image2" ? "Image2" : GROK_ENABLED ? "Grok" : "已停用通道"}</span>
             {item.params.ratio > 0 && (
               <span className="tag tag-ratio">{RATIO_LABELS[item.params.ratio]}</span>
             )}

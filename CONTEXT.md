@@ -1,7 +1,8 @@
 # Context
 
-GPT-Image-2 — Tauri 2 desktop app (React 19 + TS frontend, Rust backend) wrapping an
-OpenAI-compatible image-generation API. UI language is Chinese (zh-CN).
+CanvasBridge — an independent Tauri 2 desktop app (React 19 + TypeScript frontend,
+Rust backend) for using GPT-Image-2 through OpenAI-compatible image API relay
+services. It is designed for nontechnical creators. UI language is Chinese (zh-CN).
 
 ## Glossary
 
@@ -27,9 +28,9 @@ OpenAI-compatible image-generation API. UI language is Chinese (zh-CN).
 - **Grok credentials**: separate, optional credentials for the Grok channel.
   _Avoid_: reusing Image2 credentials
 
-- **API base URL**: the service endpoint used by the image channels. New installs
-  default to the Micu API, while an advanced override remains available for
-  compatible services.
+- **API base URL**: the configurable OpenAI-compatible service endpoint. New
+  installs currently include MicuAPI as a convenience default, but the product is
+  provider-independent and has no affiliation with that service.
 
 ### Image workflows
 
@@ -57,9 +58,9 @@ OpenAI-compatible image-generation API. UI language is Chinese (zh-CN).
 - **Image2 channel**: the primary image channel for generation, editing, batch
   editing, multi-reference generation, and high-resolution output.
 
-- **Grok channel**: an optional image channel with its own credentials and models.
-  It supports generation, single-image edit, and multi-reference generation, but
-  not batch edit or edit masks; it is not a model alias within the Image2 channel.
+- **Grok channel**: a legacy integration retained in internal data structures for
+  compatibility. It is disabled in the current product and must not be exposed in
+  the UI or accepted by backend commands.
 
 - **Verified channel** (已验证通道): a channel whose credentials and expected
   model family have been confirmed through the configured service endpoint.

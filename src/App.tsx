@@ -7,6 +7,7 @@ import Gallery, { type FilterState } from "./Gallery";
 import GalleryFilters from "./GalleryFilters";
 import InputPicker from "./InputPicker";
 import {
+  GROK_ENABLED,
   SIZE_OPTIONS,
   WORKFLOW_LABELS,
   type Channel,
@@ -147,6 +148,7 @@ export default function App() {
   };
 
   const selectChannel = (next: Channel) => {
+    if (!GROK_ENABLED && next === "grok") return;
     if (workflow === "batch_edit" && next === "grok") return;
     setChannel(next);
     setModel("auto");
@@ -266,7 +268,7 @@ export default function App() {
       <aside className="sidebar" aria-label="创作控制台">
         <header className="sidebar-header">
           <div className="brand-row">
-            <div className="brand"><h1>GPT Image 2</h1><p>图像工作台</p></div>
+            <div className="brand"><h1>CanvasBridge</h1><p>AIGC 图像工作台</p></div>
             <div className="header-actions">
               {loading && <span className="task-status">任务进行中</span>}
               <button type="button" className="gear-btn" onClick={() => setShowSettings(true)} aria-label="设置" title="设置">
@@ -295,13 +297,15 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="channel-switch" role="group" aria-label="图像通道">
-                {(["image2", "grok"] as Channel[]).map(item => (
-                  <button type="button" key={item} className={channel === item ? "active" : ""} aria-pressed={channel === item} disabled={workflow === "batch_edit" && item === "grok"} onClick={() => selectChannel(item)}>
-                    {item === "image2" ? "Image2" : "Grok"}
-                  </button>
-                ))}
-              </div>
+              {GROK_ENABLED && (
+                <div className="channel-switch" role="group" aria-label="图像通道">
+                  {(["image2", "grok"] as Channel[]).map(item => (
+                    <button type="button" key={item} className={channel === item ? "active" : ""} aria-pressed={channel === item} disabled={workflow === "batch_edit" && item === "grok"} onClick={() => selectChannel(item)}>
+                      {item === "image2" ? "Image2" : "Grok"}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {workflow !== "generate" && (
                 <InputPicker label={workflow === "multi_reference" ? "参考图片" : "源图片"} paths={inputPaths} max={inputLimit} disabled={loading} onChange={setInputPaths} onError={setError} />

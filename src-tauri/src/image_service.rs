@@ -361,7 +361,7 @@ fn build_client(config: &AppConfig) -> Result<reqwest::Client, String> {
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(600))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent(format!("gpt-image-2-tauri/{}", env!("CARGO_PKG_VERSION")));
+        .user_agent(format!("canvasbridge/{}", env!("CARGO_PKG_VERSION")));
     if !config.use_shell_proxy {
         builder = builder.no_proxy();
     }

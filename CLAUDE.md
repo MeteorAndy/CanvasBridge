@@ -1,4 +1,4 @@
-# CLAUDE.md
+# CanvasBridge Repository Guide
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -21,24 +21,23 @@ pnpm build      # TypeScript check + Vite production build
 
 ## Architecture
 
-Tauri 2 desktop app wrapping a GPT-Image-2 API client. Two layers:
+Independent Tauri 2 desktop workbench for GPT-Image-2 through configurable
+OpenAI-compatible image API relay services. Two layers:
 
-**Frontend** (`src/`): Single-file React app (`App.tsx`) using Vite. No router, no state library — all state lives in `App` component via `useState`. Communicates with the backend through `@tauri-apps/api/core` `invoke()`. Uses Tauri plugins for native file dialogs and filesystem writes.
+**Frontend** (`src/`): React 19 + TypeScript using Vite. `App.tsx` owns the creation workflows and coordinates settings, gallery, filters, result cards, and lightbox views. It communicates with the backend through Tauri `invoke()` calls and events.
 
-**Backend** (`src-tauri/src/lib.rs`): Rust. Exposes two Tauri commands:
-- `generate_image` — text-to-image via JSON POST to `/images/generations`
-- `edit_image` — image editing via multipart POST to `/images/edits` (accepts 1-4 base64 reference images)
+**Backend** (`src-tauri/src/`): Rust modules own configuration and OS-vault credentials, validated local inputs, request routing, retries/fallback, cancellation, guarded downloads, persisted job history, and gallery operations. `lib.rs` exposes those operations as Tauri commands.
 
-Both commands hit an OpenAI-compatible API, return base64-encoded image data + optional revised prompt. Error classification maps HTTP status codes and response bodies to user-facing Chinese error messages.
+The current UI and backend accept the Image2 channel only. Legacy Grok data types remain for compatibility but the channel is deliberately disabled.
 
-**Tauri capabilities** (`src-tauri/capabilities/default.json`): grants dialog and filesystem write permissions (unrestricted path).
+**Tauri capabilities** (`src-tauri/capabilities/default.json`): grants the native dialog and filesystem permissions required by the workflows.
 
 ## Key Conventions
 
 - UI language is Chinese (zh-CN) — all user-facing strings, error messages, and log entries are in Chinese.
-- The Rust backend uses `reqwest` with 300s timeouts for image generation (these calls are slow).
-- Image data flows as base64 strings between frontend and backend (no temp files).
-- The `ratio` parameter is an integer index (0-5) mapped to size strings in `ratio_to_size()`.
+- The Rust backend validates, downloads, and writes image data; the frontend receives saved-result metadata rather than owning remote downloads.
+- Real API calls can be slow and billable. Tests must not send generation requests.
+- Product naming and public copy must remain provider-independent. The request and image-processing logic may be described as informed by `micu-image-mcp`, but never as an official MicuAPI project or source-code derivative.
 
 ## Agent skills
 
