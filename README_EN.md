@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./assets/canvasbridge-icon.png" alt="CanvasBridge icon" width="112" />
   <h1>CanvasBridge</h1>
-  <p>A GPT-Image-2 desktop AIGC workbench for nontechnical creators</p>
+  <p>A desktop AI image workbench for nontechnical creators</p>
   <p>
     <a href="https://github.com/MeteorAndy/CanvasBridge/releases"><img src="https://img.shields.io/badge/version-0.1.0-black?style=flat-square" alt="Version 0.1.0" /></a>
     <img src="https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square" alt="Windows" />
@@ -21,7 +21,7 @@
   </p>
 </div>
 
-CanvasBridge turns GPT-Image-2 generation, editing, batch processing, and result management into a complete native desktop workflow. It connects to relay services that expose OpenAI-compatible image APIs, allowing creators to work without running Python, maintaining an MCP server, or writing API integration code.
+CanvasBridge brings AI image generation, editing, batch processing, and result management into a native desktop app. It supports OpenAI-compatible, Google Gemini, and xAI image APIs.
 
 > [!IMPORTANT]
 > CanvasBridge is an independent third-party project. It is not affiliated with, operated by, an agent or representative of, or endorsed by MicuAPI. This document contains one clearly disclosed personal referral link that may provide a rebate to the author. Before using any API provider, review its pricing, content policy, and data-handling terms.
@@ -40,9 +40,9 @@ CanvasBridge turns GPT-Image-2 generation, editing, batch processing, and result
 
 ## Project Goals
 
-OpenAI-compatible relay services can expose GPT-Image-2, but using them often still requires users to understand model identifiers, endpoints, image encodings, retry behavior, and file persistence. CanvasBridge keeps those technical details behind a focused desktop interface for:
+CanvasBridge manages API endpoints, image encodings, retries, and file persistence in a desktop interface.
 
-- Designers, operators, and content creators who prefer a graphical GPT-Image-2 workflow.
+- Designers, operators, and content creators who prefer a graphical AI image workflow.
 - Users who repeatedly edit images, process batches, or work from multiple references.
 - Users of OpenAI-compatible relay services who do not want to maintain scripts or an MCP runtime.
 - Users who want generated files, job state, and history to remain local.
@@ -54,16 +54,16 @@ OpenAI-compatible relay services can expose GPT-Image-2, but using them often st
 | Workflow | Input | Output and limits |
 | --- | --- | --- |
 | Text to image | A text prompt | 1-10 images; 2K/4K requests are limited to one image |
-| Single-image edit | One source image and an optional same-size alpha PNG mask | One edited image; supports 1K/2K |
+| Single-image edit | One source image and an optional same-size alpha PNG mask | One edited image. Size limits depend on the protocol and model |
 | Batch edit | 1-20 source images with one shared instruction | One independent result per source; currently limited to 1K |
-| Multi-reference generation | 2-10 reference images | One new image synthesized from the references |
+| Multi-reference generation | 2-10 reference images, up to five for xAI | One new image synthesized from the references |
 
 ### Models, Sizes, and Output
 
-- Supports `gpt-image-2` and `gpt-image-2-pro`; the Grok image channel is disabled in the current release.
+- Each job uses the default model from Settings or the model entered for that job.
 - Includes common 1K, 2K, and 4K presets plus custom dimensions from `256` to `4096` in multiples of eight.
 - Infers dimensions from explicit sizes, aspect ratios, orientation hints, and 2K/4K keywords in the prompt.
-- Routes 2K/4K requests to `gpt-image-2-pro` automatically and records the routing decision.
+- Supported sizes depend on the provider and model. Jobs keep the chosen model and record both requested and actual dimensions.
 - Preserves the provider format or converts output to PNG, JPEG, or WebP locally.
 - Treats model quality and JPEG/WebP encoding quality as separate controls.
 
@@ -79,6 +79,7 @@ OpenAI-compatible relay services can expose GPT-Image-2, but using them often st
 
 - Filters results by prompt, workflow, aspect ratio, time, and favorite state.
 - Provides lightbox preview, previous/next navigation, clipboard copy, file reveal, and continued editing.
+- Right-click a gallery card, lightbox image, generated result, or input preview to save a copy with the original PNG, JPEG, or WebP encoding.
 - Supports multiselect, batch export, and batch deletion; failed exports remain selected for retry.
 - Records requested and actual dimensions, format, file size, model, prompt, and job history.
 - Saves to the system Pictures `CanvasBridge` directory by default or to a user-selected location.
@@ -98,7 +99,7 @@ OpenAI-compatible relay services can expose GPT-Image-2, but using them often st
 flowchart LR
     UI["React creation interface"] --> CMD["Tauri command boundary"]
     CMD --> JOB["Rust job and routing service"]
-    JOB --> API["OpenAI-compatible image API"]
+    JOB --> API["OpenAI-compatible / Google Gemini / xAI"]
     JOB --> VAULT["Windows credential vault"]
     JOB --> IO["Image validation and conversion"]
     IO --> GALLERY["Local gallery and job history"]
@@ -115,13 +116,12 @@ Windows 10/11 x64 is the primary supported platform. Download the latest NSIS in
 
 ### First-Time Setup
 
-1. Obtain a Base URL and API key from an OpenAI-compatible service that supports GPT-Image-2.
-2. Start CanvasBridge and enter the Base URL, model name, and API key in the initial setup screen.
-3. Select **Test** to confirm that the service is reachable and exposes the expected model family.
-4. Choose the gallery directory, response strategy, and network policy, then save the configuration.
-5. Return to the creation workspace, select a workflow, size, and output format, and start the job.
+1. Obtain a Base URL and API key from your provider.
+2. Start CanvasBridge, select the protocol, and enter the Base URL and API key.
+3. Select **Discover Models** to pick a default model, or enter its name directly and save. The provider controls the catalog and generation permissions.
+4. Choose a gallery directory and network settings, save, and return to the creation workspace.
 
-The Base URL may be a service root or end in `/v1`; CanvasBridge avoids duplicating the version path. When credentials or the endpoint change, the app checks `/v1/models`. An inconclusive network failure can only be saved as an unverified configuration after explicit user approval.
+The Base URL can be the service root or include an explicit version path such as `/v1` for OpenAI or `/v1beta` for Gemini. Supply the new service's API key when changing the address or protocol. A manually entered setup can be saved as unverified.
 
 > [!WARNING]
 > Real image requests may be billable. CanvasBridge does not provide API credit and does not replace the provider's billing or content-moderation policies.
@@ -135,16 +135,13 @@ If you are looking for a relay service that supports GPT-Image-2, you may evalua
 
 ## API Compatibility
 
-The relay service must implement the relevant OpenAI-style endpoints:
+| Protocol | Model discovery | Text-to-image and editing |
+| --- | --- | --- |
+| OpenAI-compatible | `GET /v1/models` | `POST /v1/images/generations`, `POST /v1/images/edits` |
+| Google Gemini | `GET /v1beta/models` | `POST /v1beta/models/{model}:generateContent` |
+| xAI | `GET /v1/image-generation-models`, with `GET /v1/models` as a compatibility fallback | `POST /v1/images/generations`, `POST /v1/images/edits` |
 
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /v1/models` | Credential and model-family verification |
-| `POST /v1/images/generations` | Text-to-image and selected compatible edit flows |
-| `POST /v1/images/edits` | Image editing and multi-reference input |
-| `POST /v1/chat/completions` | Compatible fallback route when fallback is enabled |
-
-Providers may differ in their support for custom dimensions, masks, multiple image inputs, response formats, and streaming. “OpenAI-compatible” does not guarantee support for every advanced workflow; actual behavior depends on the configured service.
+Google's public Gemini API provides Gemini image models. Compatible services that still expose Imagen `:predict` can use that endpoint for text-to-image. Masks, reference image counts, and size limits depend on the chosen protocol and model. OpenAI-compatible relays can optionally use `POST /v1/chat/completions` as a fallback with the same model.
 
 ## Local Development
 
@@ -152,7 +149,7 @@ Providers may differ in their support for custom dimensions, masks, multiple ima
 
 - Node.js `^20.19.0` or `>=22.12.0`
 - pnpm
-- Rust `1.77.2` or newer
+- Rust `1.88` or newer
 - [Tauri 2 platform prerequisites](https://v2.tauri.app/start/prerequisites/)
 - Windows WebView2 and Microsoft C++ Build Tools
 

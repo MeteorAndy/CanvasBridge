@@ -7,10 +7,10 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { save } from "@tauri-apps/plugin-dialog";
-import { readFile, writeFile } from "@tauri-apps/plugin-fs";
-import { historyItemPath, RATIO_LABELS, type HistoryItem } from "./Gallery";
-import { GROK_ENABLED, WORKFLOW_LABELS } from "./imageApi";
+import { readFile } from "@tauri-apps/plugin-fs";
+import { historyItemPath, historyProtocolLabel, RATIO_LABELS, type HistoryItem } from "./Gallery";
+import { WORKFLOW_LABELS } from "./imageApi";
+import { saveImageAs } from "./saveImageAs";
 
 interface Props {
   items: HistoryItem[];
@@ -40,6 +40,7 @@ export default function Lightbox({
   const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [fullSrc, setFullSrc] = useState<string | null>(null);
   const imageSrc = fullSrc ?? thumb;
   const contentRef = useRef<HTMLDivElement>(null);
@@ -215,6 +216,7 @@ export default function Lightbox({
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
     didDragRef.current = false;
     if (zoomRef.current <= 1) return;
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -261,12 +263,15 @@ export default function Lightbox({
   };
 
   const handleSaveAs = async () => {
-    const ext = item.params.format || "png";
-    const downloadExt = ext === "jpeg" ? "jpg" : ext;
-    const path = await save({ defaultPath: `${item.id}.${downloadExt}`, filters: [{ name: "Image", extensions: [downloadExt] }] });
-    if (!path) return;
-    const bytes = await readFile(historyItemPath(galleryDir, item));
-    await writeFile(path, bytes);
+    if (saving || !imagePath) return;
+    setSaving(true);
+    try {
+      await saveImageAs(imagePath);
+    } catch (error) {
+      alert("另存为失败: " + String(error));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleCopy = async () => {
@@ -332,6 +337,9 @@ export default function Lightbox({
             <>
               <div
                 ref={imageStageRef}
+                data-image-save-path={imagePath}
+                tabIndex={0}
+                aria-label="图片预览"
                 className={`lightbox-image-stage ${zoom > 1 ? "pannable" : ""} ${dragging ? "dragging" : ""}`}
                 onWheel={handleWheel}
                 onPointerDown={handlePointerDown}
@@ -378,7 +386,7 @@ export default function Lightbox({
               <rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
             </svg>
           </button>
-          <button type="button" onClick={handleSaveAs} aria-label="另存为" title="另存为">
+          <button type="button" onClick={handleSaveAs} disabled={saving} aria-label="另存为" title="另存为">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
             </svg>
@@ -419,8 +427,8 @@ export default function Lightbox({
           )}
           <div className="lightbox-meta-params">
             <span>{WORKFLOW_LABELS[item.mode] ?? item.mode}</span>
-            <span>{item.channel === "image2" ? "Image2" : GROK_ENABLED ? "Grok" : "已停用通道"}</span>
-            {(item.channel === "image2" || GROK_ENABLED) && <span>{item.model}</span>}
+            <span>{historyProtocolLabel(item)}</span>
+            <span>{item.model}</span>
             {item.params.ratio > 0 && <span>{RATIO_LABELS[item.params.ratio]}</span>}
             <span>{item.requested_size || item.params.size}</span>
             {item.actual_size && item.actual_size !== item.requested_size && <span>实际 {item.actual_size}</span>}

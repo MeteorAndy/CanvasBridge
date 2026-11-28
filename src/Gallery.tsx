@@ -5,7 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import GalleryGrid from "./GalleryGrid";
 import Lightbox from "./Lightbox";
 import BatchToolbar from "./BatchToolbar";
-import type { Channel, Workflow } from "./imageApi";
+import { IMAGE_PROTOCOLS, type Channel, type ImageProtocol, type Workflow } from "./imageApi";
 
 export interface GalleryParams {
   ratio: number;
@@ -27,6 +27,7 @@ export interface HistoryItem {
   favorite: boolean;
   job_id: string;
   channel: Channel;
+  protocol?: ImageProtocol | null;
   model: string;
   requested_size: string;
   actual_size: string | null;
@@ -62,6 +63,11 @@ export const RATIO_LABELS: Record<number, string> = {
 export function historyItemPath(galleryDir: string, item: HistoryItem) {
   const separator = galleryDir.includes("\\") ? "\\" : "/";
   return `${galleryDir.replace(/[\\/]$/, "")}${separator}${item.filename}`;
+}
+
+export function historyProtocolLabel(item: HistoryItem) {
+  if (item.protocol) return IMAGE_PROTOCOLS[item.protocol].label;
+  return item.channel === "grok" ? "Grok" : IMAGE_PROTOCOLS.openai.label;
 }
 
 interface Props {
@@ -284,6 +290,7 @@ export default function Gallery({
           {loading && <div className="gallery-refreshing" role="status">正在刷新图库...</div>}
           <GalleryGrid
             groups={groups}
+            galleryDir={galleryDir}
             thumbs={thumbs}
             selected={visibleSelected}
             onSelect={toggleSelect}

@@ -1,36 +1,36 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import {
+  discoverModels,
+  getConfig,
+  IMAGE_PROTOCOLS,
+  saveConfig,
+  type ImageProtocol,
+  type PublicConfig,
+} from "./imageApi";
 import {
   changePreference,
   getPreference,
   type ThemePreference,
 } from "./theme";
-import { GROK_ENABLED, type Channel, type PublicConfig } from "./imageApi";
 
 interface Props {
   isSetup: boolean;
   onClose: () => void;
-  onSaved: () => void | Promise<void>;
-}
-
-interface ChannelTestResult {
-  channel: Channel;
-  status: string;
-  models: string[];
-  message: string;
+  onSaved: (config: PublicConfig) => void;
 }
 
 const EMPTY_CONFIG: PublicConfig = {
-  base_url: "https://www.micuapi.ai",
-  image2_model: "gpt-image-2",
-  grok_model: "grok-imagine-image-lite",
+  protocol: "openai",
+  base_url: IMAGE_PROTOCOLS.openai.baseUrl,
+  image2_model: "",
+  grok_model: "",
   grok_size_mode: "contain",
   gallery_dir: null,
   use_shell_proxy: false,
   response_format: "auto",
   allow_fallback: true,
-  trusted_download_hosts: ["oss.filenest.top"],
+  trusted_download_hosts: [],
   allow_fake_ip_download: true,
   image2_verification: "unverified",
   grok_verification: "unverified",
@@ -38,61 +38,57 @@ const EMPTY_CONFIG: PublicConfig = {
   grok_key_configured: false,
 };
 
-function verificationLabel(status: string, configured: boolean) {
-  if (!configured) return "未配置";
-  return status === "verified" ? "已验证" : "未验证";
-}
-
 function normalizeBaseUrl(value: string) {
   return value.trim().replace(/\/+$/, "");
 }
 
+function sameBaseUrl(left: string, right: string) {
+  try {
+    return new URL(normalizeBaseUrl(left)).href === new URL(normalizeBaseUrl(right)).href;
+  } catch {
+    return false;
+  }
+}
+
 export default function Settings({ isSetup, onClose, onSaved }: Props) {
-  const [loaded, setLoaded] = useState<PublicConfig>(EMPTY_CONFIG);
-  const [baseUrl, setBaseUrl] = useState(EMPTY_CONFIG.base_url);
-  const [image2Model, setImage2Model] = useState(EMPTY_CONFIG.image2_model);
-  const [grokModel, setGrokModel] = useState(EMPTY_CONFIG.grok_model);
-  const [grokSizeMode, setGrokSizeMode] = useState<PublicConfig["grok_size_mode"]>("contain");
-  const [galleryDir, setGalleryDir] = useState<string | null>(null);
-  const [image2Key, setImage2Key] = useState("");
-  const [grokKey, setGrokKey] = useState("");
-  const [deleteImage2Key, setDeleteImage2Key] = useState(false);
-  const [deleteGrokKey, setDeleteGrokKey] = useState(false);
-  const [image2Verification, setImage2Verification] = useState("unverified");
-  const [grokVerification, setGrokVerification] = useState("unverified");
-  const [useShellProxy, setUseShellProxy] = useState(false);
-  const [responseFormat, setResponseFormat] = useState<PublicConfig["response_format"]>("auto");
-  const [allowFallback, setAllowFallback] = useState(true);
-  const [trustedHosts, setTrustedHosts] = useState("oss.filenest.top");
-  const [allowFakeIp, setAllowFakeIp] = useState(true);
+  const [loaded, setLoaded] = useState<PublicConfig | null>(null);
+  const [draft, setDraft] = useState<PublicConfig>(EMPTY_CONFIG);
+  const [apiKey, setApiKey] = useState("");
+  const [deleteApiKey, setDeleteApiKey] = useState(false);
+  const [models, setModels] = useState<string[]>([]);
+  const [draftVerified, setDraftVerified] = useState<boolean | null>(null);
+  const [trustedHosts, setTrustedHosts] = useState("");
   const [themePreference, setThemePreference] = useState<ThemePreference>(() => getPreference());
-  const [testing, setTesting] = useState<Channel | null>(null);
+  const [testing, setTesting] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const endpointChanged = normalizeBaseUrl(baseUrl) !== normalizeBaseUrl(loaded.base_url);
+  const connectionChanged = loaded !== null && (
+    !sameBaseUrl(draft.base_url, loaded.base_url) ||
+    draft.protocol !== loaded.protocol
+  );
+  const hasKey = !deleteApiKey && (Boolean(apiKey.trim()) || (Boolean(loaded?.image2_key_configured) && !connectionChanged));
+  const verified = hasKey && (draftVerified ?? (
+    !connectionChanged &&
+    !apiKey.trim() &&
+    loaded?.image2_verification === "verified"
+  ));
+  const busy = testing || saving;
+  const modelPlaceholder = draft.protocol === "gemini" && sameBaseUrl(draft.base_url, IMAGE_PROTOCOLS.gemini.baseUrl)
+    ? "例如 gemini-nano-banana-2.1"
+    : "输入模型名称";
 
   useEffect(() => {
     let ignore = false;
-    invoke<PublicConfig>("get_config")
+    getConfig()
       .then(config => {
         if (ignore) return;
         setLoaded(config);
-        setBaseUrl(config.base_url);
-        setImage2Model(config.image2_model);
-        setGrokModel(config.grok_model);
-        setGrokSizeMode(config.grok_size_mode);
-        setGalleryDir(config.gallery_dir);
-        setImage2Verification(config.image2_verification);
-        setGrokVerification(config.grok_verification);
-        setUseShellProxy(config.use_shell_proxy);
-        setResponseFormat(config.response_format);
-        setAllowFallback(config.allow_fallback);
+        setDraft(config);
         setTrustedHosts(config.trusted_download_hosts.join(", "));
-        setAllowFakeIp(config.allow_fake_ip_download);
       })
-      .catch(fetchError => { if (!ignore) setError(`读取设置失败: ${String(fetchError)}`); })
+      .catch(fetchError => { if (!ignore) setError(`读取设置失败：${String(fetchError)}`); })
       .finally(() => { if (!ignore) setLoading(false); });
     return () => { ignore = true; };
   }, []);
@@ -106,107 +102,90 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [isSetup, onClose, saving]);
 
+  const updateDraft = (change: Partial<PublicConfig>) => {
+    setDraft(current => ({ ...current, ...change }));
+  };
+
+  const resetDiscovery = () => {
+    setModels([]);
+    setDraftVerified(null);
+    setMessage("");
+    setError("");
+  };
+
+  const selectProtocol = (protocol: ImageProtocol) => {
+    const baseUrl = normalizeBaseUrl(draft.base_url);
+    const usingDefault = !baseUrl || baseUrl === IMAGE_PROTOCOLS[draft.protocol].baseUrl;
+    updateDraft({
+      protocol,
+      base_url: usingDefault ? IMAGE_PROTOCOLS[protocol].baseUrl : draft.base_url,
+      image2_model: protocol === loaded?.protocol ? loaded.image2_model : "",
+    });
+    setApiKey("");
+    resetDiscovery();
+  };
+
   const chooseGallery = async () => {
     try {
       const selected = await open({ directory: true });
-      if (selected && !Array.isArray(selected)) setGalleryDir(selected);
+      if (selected && !Array.isArray(selected)) updateDraft({ gallery_dir: selected });
     } catch (pickError) {
-      setError(`选择目录失败: ${String(pickError)}`);
+      setError(`选择目录失败：${String(pickError)}`);
     }
   };
 
-  const testConnection = async (channel: Channel, quiet = false) => {
-    setTesting(channel);
-    setError("");
-    setMessage("");
+  const loadModels = async () => {
+    const baseUrl = normalizeBaseUrl(draft.base_url);
+    if (!baseUrl || !hasKey) return;
+    setTesting(true);
+    resetDiscovery();
     try {
-      const keyOverride = (channel === "image2" ? image2Key : grokKey).trim();
-      if (endpointChanged && !keyOverride) {
-        throw new Error("更换 Base URL 后，请填写该服务对应的 API Key 再测试连接");
-      }
-      const result = await invoke<ChannelTestResult>("test_channel", {
-        channel,
-        keyOverride: keyOverride || null,
-        baseUrl: normalizeBaseUrl(baseUrl),
+      const result = await discoverModels({
+        protocol: draft.protocol,
+        baseUrl,
+        keyOverride: apiKey.trim() || null,
+        useShellProxy: draft.use_shell_proxy,
       });
-      if (channel === "image2") setImage2Verification("verified");
-      else setGrokVerification("verified");
-      if (!quiet) setMessage(`${channel === "image2" ? "Image2" : "Grok"}: ${result.message}`);
-      return true;
+      setModels(result.models);
+      setDraftVerified(true);
+      setMessage(result.message);
     } catch (testError) {
-      const detail = String(testError).replace(/^Error:\s*/, "");
-      if (!quiet) setError(detail);
-      throw new Error(detail);
+      setDraftVerified(false);
+      setError(`${String(testError)}。也可以手动填写模型名称后保存。`);
     } finally {
-      setTesting(null);
+      setTesting(false);
     }
-  };
-
-  const acceptUnverified = (detail: string) => confirm(`${detail}\n\n仍要保存为未验证配置吗？`);
-
-  const validateChangedCredentials = async () => {
-    let nextImage2Verification = image2Verification;
-    let nextGrokVerification = grokVerification;
-    const image2Changed = Boolean(image2Key.trim()) || endpointChanged;
-    if (!deleteImage2Key && image2Changed) {
-      try {
-        await testConnection("image2", true);
-        nextImage2Verification = "verified";
-      } catch (testError) {
-        const detail = String(testError);
-        if (/HTTP (401|403)|API Key|分组|看不到/.test(detail) || !acceptUnverified(detail)) throw testError;
-        setImage2Verification("unverified");
-        nextImage2Verification = "unverified";
-      }
-    }
-    const grokConfigured = Boolean(grokKey) || loaded.grok_key_configured;
-    const grokChanged = Boolean(grokKey.trim()) || (endpointChanged && grokConfigured);
-    if (GROK_ENABLED && !deleteGrokKey && grokChanged) {
-      try {
-        await testConnection("grok", true);
-        nextGrokVerification = "verified";
-      } catch (testError) {
-        const detail = String(testError);
-        if (/HTTP (401|403)|API Key|分组|看不到/.test(detail) || !acceptUnverified(detail)) throw testError;
-        setGrokVerification("unverified");
-        nextGrokVerification = "unverified";
-      }
-    }
-    return { image2: nextImage2Verification, grok: nextGrokVerification };
   };
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!baseUrl.trim()) return setError("Base URL 不能为空");
-    if (!deleteImage2Key && !loaded.image2_key_configured && !image2Key.trim()) return setError("首次设置必须填写 Image2 Key");
+    if (!loaded || busy) return;
+    const baseUrl = normalizeBaseUrl(draft.base_url);
+    const model = draft.image2_model.trim();
+    if (!baseUrl) return setError("Base URL 不能为空");
+    if (!model) return setError("请填写默认模型名称");
+    if (!deleteApiKey && !hasKey) return setError("请填写当前服务对应的 API Key");
     setSaving(true);
     setError("");
     setMessage("");
     try {
-      const verification = await validateChangedCredentials();
-      await invoke<PublicConfig>("save_config", {
-        request: {
-          base_url: baseUrl.trim(),
-          image2_model: image2Model.trim(),
-          grok_model: grokModel.trim(),
-          grok_size_mode: grokSizeMode,
-          gallery_dir: galleryDir,
-          use_shell_proxy: useShellProxy,
-          response_format: responseFormat,
-          allow_fallback: allowFallback,
-          trusted_download_hosts: trustedHosts.split(",").map(host => host.trim()).filter(Boolean),
-          allow_fake_ip_download: allowFakeIp,
-          image2_verification: verification.image2,
-          grok_verification: verification.grok,
-          image2_key: image2Key.trim() || null,
-          grok_key: grokKey.trim() || null,
-          delete_image2_key: deleteImage2Key,
-          delete_grok_key: deleteGrokKey,
-        },
+      const {
+        image2_key_configured: _image2KeyConfigured,
+        grok_key_configured: _grokKeyConfigured,
+        ...config
+      } = draft;
+      const saved = await saveConfig({
+        ...config,
+        base_url: baseUrl,
+        image2_model: model,
+        trusted_download_hosts: trustedHosts.split(",").map(host => host.trim()).filter(Boolean),
+        image2_verification: verified ? "verified" : "unverified",
+        image2_key: apiKey.trim() || null,
+        delete_image2_key: deleteApiKey,
       });
-      await onSaved();
+      onSaved(saved);
     } catch (saveError) {
-      setError(`保存失败: ${String(saveError)}`);
+      setError(`保存失败：${String(saveError)}`);
     } finally {
       setSaving(false);
     }
@@ -220,56 +199,85 @@ export default function Settings({ isSetup, onClose, onSaved }: Props) {
   const content = (
     <section className={isSetup ? "settings-setup" : "settings-modal"} role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <header className="settings-header">
-        <div><h2 id="settings-title">{isSetup ? "连接图像服务" : "设置"}</h2>{isSetup && <p>Image2 通道</p>}</div>
-        {!isSetup && <button type="button" className="settings-close" onClick={onClose} aria-label="关闭设置" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>}
+        <h2 id="settings-title">{isSetup ? "连接图像服务" : "设置"}</h2>
+        {!isSetup && <button type="button" className="settings-close" onClick={onClose} disabled={saving} aria-label="关闭设置" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></button>}
       </header>
 
-      {loading ? <div className="settings-status"><span className="loading-spinner loading-spinner-small" /><p>正在读取设置...</p></div> : (
+      {loading ? (
+        <div className="settings-status"><span className="loading-spinner loading-spinner-small" /><p>正在读取设置...</p></div>
+      ) : !loaded ? (
+        <div className="settings-status"><p role="alert">{error}</p></div>
+      ) : (
         <form className="settings-form" onSubmit={event => void handleSubmit(event)}>
           <div className="settings-grid">
             <div className="settings-column">
-          <fieldset className="settings-section">
-            <legend>服务</legend>
-            <label><span>Base URL</span><input value={baseUrl} onChange={event => { setBaseUrl(event.target.value); setImage2Verification("unverified"); if (GROK_ENABLED) setGrokVerification("unverified"); }} placeholder="https://www.micuapi.ai" /></label>
-            <label><span>Image2 模型</span><input value={image2Model} onChange={event => setImage2Model(event.target.value)} /></label>
-            {GROK_ENABLED && <label><span>Grok 模型</span><input value={grokModel} onChange={event => setGrokModel(event.target.value)} /></label>}
-          </fieldset>
-
-          <fieldset className="settings-section credential-section">
-            <legend>凭据</legend>
-            <label>
-              <span>Image2 Key <small className={`verification ${image2Verification}`}>{verificationLabel(image2Verification, loaded.image2_key_configured || Boolean(image2Key))}</small></span>
-              <div className="credential-row"><input type="password" value={image2Key} onChange={event => { setImage2Key(event.target.value); setDeleteImage2Key(false); setImage2Verification("unverified"); }} placeholder={endpointChanged ? "请输入当前服务对应的 Key" : loaded.image2_key_configured ? "留空则不修改" : "sk-..."} autoComplete="new-password" autoFocus={isSetup} /><button type="button" onClick={() => void testConnection("image2")} disabled={testing !== null || deleteImage2Key}>{testing === "image2" ? "测试中" : "测试"}</button>{loaded.image2_key_configured && <button type="button" className="danger-text" onClick={() => { setDeleteImage2Key(!deleteImage2Key); setImage2Key(""); }}>{deleteImage2Key ? "撤销删除" : "删除"}</button>}</div>
-            </label>
-            {GROK_ENABLED && <label>
-              <span>Grok Key <small className={`verification ${grokVerification}`}>{verificationLabel(grokVerification, loaded.grok_key_configured || Boolean(grokKey))}</small></span>
-              <div className="credential-row"><input type="password" value={grokKey} onChange={event => { setGrokKey(event.target.value); setDeleteGrokKey(false); setGrokVerification("unverified"); }} placeholder={loaded.grok_key_configured ? "留空则不修改" : "sk-..."} autoComplete="new-password" /><button type="button" onClick={() => void testConnection("grok")} disabled={testing !== null || (!grokKey && !loaded.grok_key_configured) || deleteGrokKey}>{testing === "grok" ? "测试中" : "测试"}</button>{loaded.grok_key_configured && <button type="button" className="danger-text" onClick={() => { setDeleteGrokKey(!deleteGrokKey); setGrokKey(""); }}>{deleteGrokKey ? "撤销删除" : "删除"}</button>}</div>
-            </label>}
-          </fieldset>
+              <fieldset className="settings-section" disabled={busy}>
+                <legend>图像服务</legend>
+                <label>
+                  <span>API 协议</span>
+                  <select value={draft.protocol} onChange={event => selectProtocol(event.target.value as ImageProtocol)}>
+                    {(Object.keys(IMAGE_PROTOCOLS) as ImageProtocol[]).map(protocol => (
+                      <option value={protocol} key={protocol}>{IMAGE_PROTOCOLS[protocol].label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Base URL</span>
+                  <input value={draft.base_url} onChange={event => { updateDraft({ base_url: event.target.value }); resetDiscovery(); }} placeholder={IMAGE_PROTOCOLS[draft.protocol].baseUrl} spellCheck={false} />
+                </label>
+                <div className="settings-field">
+                  <label htmlFor="settings-api-key">
+                    API Key <small className={`verification ${verified ? "verified" : ""}`}>{deleteApiKey ? "待删除" : verified ? "已验证" : hasKey ? "未验证" : "未配置"}</small>
+                  </label>
+                  <div className="credential-row">
+                    <input id="settings-api-key" type="password" value={apiKey} onChange={event => { setApiKey(event.target.value); setDeleteApiKey(false); resetDiscovery(); }} placeholder={connectionChanged ? "请输入当前服务的 Key" : loaded.image2_key_configured ? "留空则沿用已保存的 Key" : "请输入 API Key"} autoComplete="new-password" />
+                    {loaded.image2_key_configured && <button type="button" className="danger-text" onClick={() => { setDeleteApiKey(!deleteApiKey); setApiKey(""); resetDiscovery(); }}>{deleteApiKey ? "撤销删除" : "删除"}</button>}
+                  </div>
+                </div>
+                <div className="settings-field">
+                  <label htmlFor="settings-model">默认模型</label>
+                  <div className="credential-row">
+                    <input id="settings-model" value={draft.image2_model} onChange={event => updateDraft({ image2_model: event.target.value })} placeholder={modelPlaceholder} spellCheck={false} />
+                    <button type="button" onClick={() => void loadModels()} disabled={!normalizeBaseUrl(draft.base_url) || !hasKey}>{testing ? "检索中..." : "检索模型"}</button>
+                  </div>
+                </div>
+                {models.length > 0 && (
+                  <label>
+                    <span>服务返回的模型</span>
+                    <select value={models.includes(draft.image2_model) ? draft.image2_model : ""} onChange={event => updateDraft({ image2_model: event.target.value })}>
+                      <option value="" disabled>从 {models.length} 个模型中选择</option>
+                      {models.map(model => <option value={model} key={model}>{model}</option>)}
+                    </select>
+                  </label>
+                )}
+              </fieldset>
             </div>
 
             <div className="settings-column">
-          <fieldset className="settings-section">
-            <legend>文件与网络</legend>
-            <label><span>图库目录</span><div className="dir-picker"><span className="dir-path">{galleryDir || "未设置"}</span><button type="button" onClick={() => void chooseGallery()}>选择</button></div></label>
-            {GROK_ENABLED && <label><span>Grok 尺寸处理</span><select value={grokSizeMode} onChange={event => setGrokSizeMode(event.target.value as PublicConfig["grok_size_mode"])}><option value="contain">完整适配</option><option value="cover">居中裁切</option><option value="stretch">拉伸</option><option value="backend">保留后端尺寸</option></select></label>}
-            <label><span>响应策略</span><select value={responseFormat} onChange={event => setResponseFormat(event.target.value as PublicConfig["response_format"])}><option value="auto">URL 优先</option><option value="url">仅 URL</option><option value="b64_json">仅 base64</option></select></label>
-            <label><span>可信 CDN</span><input value={trustedHosts} onChange={event => setTrustedHosts(event.target.value)} placeholder="oss.filenest.top" /></label>
-            <label className="checkbox-label"><input type="checkbox" checked={useShellProxy} onChange={event => setUseShellProxy(event.target.checked)} />使用系统或环境代理</label>
-            <label className="checkbox-label"><input type="checkbox" checked={allowFakeIp} onChange={event => setAllowFakeIp(event.target.checked)} />可信 CDN 允许 fake-ip</label>
-            <label className="checkbox-label"><input type="checkbox" checked={allowFallback} onChange={event => setAllowFallback(event.target.checked)} />失败时允许降级</label>
-          </fieldset>
+              <fieldset className="settings-section" disabled={busy}>
+                <legend>文件与网络</legend>
+                <label><span>图库目录</span><div className="dir-picker"><span className="dir-path">{draft.gallery_dir || "未设置"}</span><button type="button" onClick={() => void chooseGallery()}>选择</button></div></label>
+                {draft.protocol !== "gemini" && (
+                  <label><span>响应策略</span><select value={draft.response_format} onChange={event => updateDraft({ response_format: event.target.value as PublicConfig["response_format"] })}><option value="auto">{draft.protocol === "xai" ? "默认 base64" : "服务默认"}</option><option value="url">仅 URL</option><option value="b64_json">仅 base64</option></select></label>
+                )}
+                {draft.protocol !== "gemini" && (
+                  <label><span>可信 CDN</span><input value={trustedHosts} onChange={event => setTrustedHosts(event.target.value)} placeholder="oss.filenest.top" /></label>
+                )}
+                <label className="checkbox-label"><input type="checkbox" checked={draft.use_shell_proxy} onChange={event => { updateDraft({ use_shell_proxy: event.target.checked }); resetDiscovery(); }} />使用系统或环境代理</label>
+                {draft.protocol !== "gemini" && <label className="checkbox-label"><input type="checkbox" checked={draft.allow_fake_ip_download} onChange={event => updateDraft({ allow_fake_ip_download: event.target.checked })} />可信 CDN 允许 fake-ip</label>}
+                {draft.protocol === "openai" && <label className="checkbox-label"><input type="checkbox" checked={draft.allow_fallback} onChange={event => updateDraft({ allow_fallback: event.target.checked })} />失败时允许兼容接口回退</label>}
+              </fieldset>
             </div>
 
             <div className="settings-column settings-appearance-column">
-          <fieldset className="theme-field"><legend>主题 <span>立即生效</span></legend><div className="theme-options">{(["light", "dark", "auto"] as ThemePreference[]).map(item => <label className="theme-option" key={item}><input type="radio" name="theme" checked={themePreference === item} onChange={() => setTheme(item)} /><span>{item === "light" ? "浅色" : item === "dark" ? "深色" : "跟随系统"}</span></label>)}</div></fieldset>
+              <fieldset className="theme-field"><legend>主题 <span>立即生效</span></legend><div className="theme-options">{(["light", "dark", "auto"] as ThemePreference[]).map(item => <label className="theme-option" key={item}><input type="radio" name="theme" checked={themePreference === item} onChange={() => setTheme(item)} /><span>{item === "light" ? "浅色" : item === "dark" ? "深色" : "跟随系统"}</span></label>)}</div></fieldset>
             </div>
           </div>
 
           <div className="settings-actions">
-            {(message || error) && <div className={`settings-feedback ${error ? "error" : "settings-message"}`} role={error ? "alert" : "status"} title={error || message}>{error || message}</div>}
+            {(message || error) && <div className={`settings-feedback ${error ? "error" : "settings-message"}`} role={error ? "alert" : "status"}>{error || message}</div>}
             {!isSetup && <button type="button" className="settings-cancel" onClick={onClose} disabled={saving}>关闭</button>}
-            <button type="submit" className="primary" disabled={saving}>{saving ? "正在保存..." : "保存设置"}</button>
+            <button type="submit" className="primary" disabled={busy}>{saving ? "正在保存..." : "保存设置"}</button>
           </div>
         </form>
       )}

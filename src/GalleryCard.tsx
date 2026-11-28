@@ -1,10 +1,11 @@
 import { useEffect, useRef } from "react";
 import type { HistoryItem } from "./Gallery";
-import { RATIO_LABELS } from "./Gallery";
-import { GROK_ENABLED, WORKFLOW_LABELS } from "./imageApi";
+import { historyProtocolLabel, RATIO_LABELS } from "./Gallery";
+import { WORKFLOW_LABELS } from "./imageApi";
 
 interface Props {
   item: HistoryItem;
+  sourcePath: string;
   thumb: string | undefined;
   isSelected: boolean;
   onSelect: (id: string) => void;
@@ -12,7 +13,7 @@ interface Props {
   onLoadThumb: (item: HistoryItem) => void;
 }
 
-export default function GalleryCard({ item, thumb, isSelected, onSelect, onOpen, onLoadThumb }: Props) {
+export default function GalleryCard({ item, sourcePath, thumb, isSelected, onSelect, onOpen, onLoadThumb }: Props) {
   const ref = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -31,6 +32,7 @@ export default function GalleryCard({ item, thumb, isSelected, onSelect, onOpen,
     <article
       ref={ref}
       className={`gallery-card ${isSelected ? "selected" : ""}`}
+      data-image-save-path={sourcePath}
     >
       <button
         type="button"
@@ -56,7 +58,7 @@ export default function GalleryCard({ item, thumb, isSelected, onSelect, onOpen,
           <p className="gallery-card-prompt">{item.prompt}</p>
           <div className="gallery-card-tags">
             <span className="tag tag-mode">{WORKFLOW_LABELS[item.mode] ?? item.mode}</span>
-            <span className="tag">{item.channel === "image2" ? "Image2" : GROK_ENABLED ? "Grok" : "已停用通道"}</span>
+            <span className="tag">{historyProtocolLabel(item)}</span>
             {item.params.ratio > 0 && (
               <span className="tag tag-ratio">{RATIO_LABELS[item.params.ratio]}</span>
             )}

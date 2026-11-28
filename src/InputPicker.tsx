@@ -16,8 +16,9 @@ function PathPreview({ path }: { path: string }) {
     let ignore = false;
     let objectUrl: string | null = null;
     readFile(path).then(bytes => {
+      if (ignore) return;
       objectUrl = URL.createObjectURL(new Blob([bytes]));
-      if (!ignore) setSrc(objectUrl);
+      setSrc(objectUrl);
     }).catch(() => {});
     return () => {
       ignore = true;
@@ -25,7 +26,7 @@ function PathPreview({ path }: { path: string }) {
     };
   }, [path]);
 
-  return src ? <img src={src} alt="" /> : <span className="input-thumb-loading" />;
+  return src ? <img src={src} alt={filename(path)} tabIndex={0} /> : <span className="input-thumb-loading" />;
 }
 
 interface Props {
@@ -59,8 +60,11 @@ export default function InputPicker({ label, paths, max, pngOnly = false, disabl
   };
 
   const stageFiles = async (files: File[]) => {
+    const remaining = max - paths.length;
+    if (files.length > remaining) onError(`${label}最多选择 ${max} 张`);
+    if (remaining <= 0) return;
     const staged: string[] = [];
-    for (const file of files.slice(0, max - paths.length)) {
+    for (const file of files.slice(0, remaining)) {
       if (file.size > 4 * 1024 * 1024) {
         onError(`${file.name} 超过 4MB`);
         continue;
@@ -98,7 +102,7 @@ export default function InputPicker({ label, paths, max, pngOnly = false, disabl
       <legend>{label}<span>{paths.length}/{max}</span></legend>
       <div className="input-file-grid">
         {paths.map((path, index) => (
-          <div className="input-file" key={`${path}-${index}`} title={path}>
+          <div className="input-file" key={`${path}-${index}`} title={path} data-image-save-path={path}>
             <PathPreview path={path} />
             <span>{filename(path)}</span>
             <button
