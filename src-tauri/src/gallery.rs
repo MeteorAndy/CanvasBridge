@@ -1,3 +1,4 @@
+use crate::image_protocol::ImageProtocol;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -62,6 +63,8 @@ pub struct HistoryItem {
     pub job_id: String,
     #[serde(default = "default_image2")]
     pub channel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ImageProtocol>,
     #[serde(default)]
     pub model: String,
     #[serde(default)]
@@ -102,6 +105,10 @@ pub struct JobRecord {
     pub workflow: String,
     pub prompt: String,
     pub channel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<ImageProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_base_url: Option<String>,
     pub model: String,
     pub requested_size: String,
     pub status: String,
@@ -181,6 +188,8 @@ fn migrate_legacy(index: &mut GalleryIndex) {
                 workflow: item.mode.clone(),
                 prompt: item.prompt.clone(),
                 channel: item.channel.clone(),
+                protocol: item.protocol,
+                api_base_url: None,
                 model: item.model.clone(),
                 requested_size: item.requested_size.clone(),
                 status: "completed".into(),

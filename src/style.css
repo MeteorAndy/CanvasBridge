@@ -311,9 +311,9 @@ input:disabled {
   gap: 16px;
 }
 
-.workflow-switch,
-.channel-switch {
+.workflow-switch {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--border);
@@ -321,16 +321,7 @@ input:disabled {
   background: var(--surface);
 }
 
-.workflow-switch {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.channel-switch {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.workflow-switch button,
-.channel-switch button {
+.workflow-switch button {
   min-width: 0;
   min-height: var(--control-height);
   padding: 7px 8px;
@@ -343,14 +334,12 @@ input:disabled {
   font-weight: 650;
 }
 
-.workflow-switch button:hover:not(:disabled),
-.channel-switch button:hover:not(:disabled) {
+.workflow-switch button:hover:not(:disabled) {
   background: var(--surface-hover);
   color: var(--text);
 }
 
-.workflow-switch button.active,
-.channel-switch button.active {
+.workflow-switch button.active {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-contrast);
@@ -527,6 +516,10 @@ button.primary:active:not(:disabled),
   font-size: var(--font-label);
   font-weight: 600;
   white-space: nowrap;
+}
+
+.full-width-option {
+  grid-column: 1 / -1;
 }
 
 .options select {
@@ -1497,7 +1490,8 @@ button.primary:active:not(:disabled),
   font-weight: 700;
 }
 
-.settings-section > label {
+.settings-section > label,
+.settings-field {
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -1517,7 +1511,8 @@ button.primary:active:not(:disabled),
   min-width: 0;
 }
 
-.settings-section > label > span {
+.settings-section > label > span,
+.settings-field > label {
   color: var(--text-secondary);
   font-size: var(--font-label);
   font-weight: 650;
@@ -1537,7 +1532,7 @@ button.primary:active:not(:disabled),
 
 .credential-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 7px;
 }
 
@@ -1589,10 +1584,8 @@ button.primary:active:not(:disabled),
   min-width: 0;
   min-height: var(--control-height);
   flex: 1 1 auto;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   padding: 8px 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .settings-form > label {
@@ -2094,6 +2087,32 @@ button.primary:active:not(:disabled),
   border-color: var(--danger);
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.image-save-menu {
+  position: fixed;
+  z-index: 2100;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow);
+}
+
+.image-save-menu button {
+  display: block;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--radius);
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.image-save-menu button:hover,
+.image-save-menu button:focus-visible {
+  background: var(--surface-hover);
 }
 
 /* Lightbox */

@@ -1,10 +1,18 @@
+import { invoke } from "@tauri-apps/api/core";
+
 export type Workflow = "generate" | "edit" | "batch_edit" | "multi_reference";
 export type Channel = "image2" | "grok";
+export type ImageProtocol = "openai" | "gemini" | "xai";
 export type JobStatus = "completed" | "partially_completed" | "failed" | "cancelled";
 
-export const GROK_ENABLED = false;
+export const IMAGE_PROTOCOLS = {
+  openai: { label: "OpenAI 兼容", baseUrl: "https://www.micuapi.ai" },
+  gemini: { label: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com" },
+  xai: { label: "xAI Grok", baseUrl: "https://api.x.ai" },
+} satisfies Record<ImageProtocol, { label: string; baseUrl: string }>;
 
 export interface PublicConfig {
+  protocol: ImageProtocol;
   base_url: string;
   image2_model: string;
   grok_model: string;
@@ -19,6 +27,35 @@ export interface PublicConfig {
   grok_verification: string;
   image2_key_configured: boolean;
   grok_key_configured: boolean;
+}
+
+type ConfigUpdate = Omit<PublicConfig, "image2_key_configured" | "grok_key_configured"> & {
+  image2_key: string | null;
+  delete_image2_key: boolean;
+};
+
+interface ModelDiscoveryRequest {
+  protocol: ImageProtocol;
+  baseUrl: string;
+  keyOverride: string | null;
+  useShellProxy: boolean;
+}
+
+interface ModelDiscoveryResult {
+  models: string[];
+  message: string;
+}
+
+export function getConfig() {
+  return invoke<PublicConfig>("get_config");
+}
+
+export function saveConfig(request: ConfigUpdate) {
+  return invoke<PublicConfig>("save_config", { request });
+}
+
+export function discoverModels(request: ModelDiscoveryRequest) {
+  return invoke<ModelDiscoveryResult>("test_channel", { channel: "image2", ...request });
 }
 
 export interface ImageJobRequest {

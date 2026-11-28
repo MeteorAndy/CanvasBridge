@@ -1,8 +1,8 @@
 # Context
 
 CanvasBridge — an independent Tauri 2 desktop app (React 19 + TypeScript frontend,
-Rust backend) for using GPT-Image-2 through OpenAI-compatible image API relay
-services. It is designed for nontechnical creators. UI language is Chinese (zh-CN).
+Rust backend) for OpenAI-compatible, Gemini, and xAI image APIs. It is designed
+for nontechnical creators. UI language is Chinese (zh-CN).
 
 ## Glossary
 
@@ -22,13 +22,13 @@ services. It is designed for nontechnical creators. UI language is Chinese (zh-C
 
 ### Service configuration
 
-- **Image2 credentials**: credentials for the Image2 channel. Existing saved API
-  credentials are treated as Image2 credentials during migration.
+- **Image service credentials**: the API key for the active protocol and base URL.
+  Existing keys still use the Image2 credential slot during migration.
 
 - **Grok credentials**: separate, optional credentials for the Grok channel.
   _Avoid_: reusing Image2 credentials
 
-- **API base URL**: the configurable OpenAI-compatible service endpoint. New
+- **API base URL**: the configurable endpoint for the active protocol. New
   installs currently include MicuAPI as a convenience default, but the product is
   provider-independent and has no affiliation with that service.
 
@@ -55,19 +55,19 @@ services. It is designed for nontechnical creators. UI language is Chinese (zh-C
 
 ### Image channels
 
-- **Image2 channel**: the primary image channel for generation, editing, batch
-  editing, multi-reference generation, and high-resolution output.
+- **Image protocol**: the request and response format for the active service.
+  The `image2` channel identifier is retained for compatibility with saved data.
 
 - **Grok channel**: a legacy integration retained in internal data structures for
   compatibility. It is disabled in the current product and must not be exposed in
   the UI or accepted by backend commands.
 
-- **Verified channel** (已验证通道): a channel whose credentials and expected
-  model family have been confirmed through the configured service endpoint.
+- **Verified channel** (已验证通道): a configuration whose credentials were
+  accepted by the configured model list endpoint. Individual model operations
+  depend on the provider's capabilities and permissions.
 
-- **Unverified channel** (未验证通道): a channel saved after an inconclusive
-  connectivity check. It may be used only after the user explicitly accepts that
-  its credentials or model availability could not be confirmed.
+- **Unverified channel** (未验证通道): a configuration saved without a successful
+  model list request, including manual model entry.
   _Avoid_: treating temporary network failure as invalid credentials
 
 ### Image results
@@ -123,10 +123,9 @@ services. It is designed for nontechnical creators. UI language is Chinese (zh-C
 - **Batch item** (批量项): one source image and its independent result within a
   batch-edit image job. Cancelling the image job also cancels pending batch items.
 
-- **Automatic routing** (自动路由): selection of the effective model, endpoint,
-  resolution tier, and concurrency policy from the chosen channel and requested
-  size. An explicit model choice may influence routing but cannot bypass channel
-  capability limits.
+- **Request routing** (请求路由): selection of the endpoint, input parameters,
+  and concurrency policy from the chosen protocol, model, and requested size.
+  The configured model or explicit per-job selection is passed through at every size.
 
 - **Completed job** (已完成任务): every requested item produced a saved image
   result.

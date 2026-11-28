@@ -1,12 +1,14 @@
 use crate::{
     config::{self, AppConfig, Channel},
     gallery, image_io,
+    image_protocol::{self, ImageProtocol},
 };
 use base64::Engine;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::{BTreeSet, HashSet},
     fs::{File, OpenOptions},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -247,22 +249,28 @@ fn size_tier((width, height): (u32, u32)) -> &'static str {
     }
 }
 
-fn validate_size(channel: Channel, size: &str) -> Result<(u32, u32), String> {
+fn validate_size(size: &str) -> Result<(u32, u32), String> {
     let (width, height) = parse_size(size).ok_or("尺寸格式必须是 WxH，例如 1024x1024")?;
-    if width == 0 || height == 0 {
-        return Err("尺寸必须为正整数".into());
+    if !(256..=4096).contains(&width) || !(256..=4096).contains(&height) {
+        return Err("图片边长必须在 256–4096 之间".into());
     }
-    if channel == Channel::Image2 {
-        if !(256..=4096).contains(&width) || !(256..=4096).contains(&height) {
-            return Err("Image2 边长必须在 256–4096 之间".into());
-        }
-        if width % 8 != 0 || height % 8 != 0 {
-            return Err("Image2 宽高必须是 8 的倍数".into());
-        }
-    } else if width as u64 * height as u64 > 64 * 1024 * 1024 {
-        return Err("Grok 请求尺寸超过 64MP 本地处理上限".into());
+    if width % 8 != 0 || height % 8 != 0 {
+        return Err("图片宽高必须是 8 的倍数".into());
     }
     Ok((width, height))
+}
+
+fn validate_gpt_image_2_size((width, height): (u32, u32)) -> Result<(), String> {
+    if width % 16 != 0 || height % 16 != 0 {
+        return Err("OpenAI GPT Image 2 的宽高必须是 16 的倍数".into());
+    }
+    if width.max(height) > 3840 || width.max(height) > width.min(height) * 3 {
+        return Err("OpenAI GPT Image 2 的最长边为 3840，长短边比例最多为 3:1".into());
+    }
+    if !(655_360..=8_294_400).contains(&(width * height)) {
+        return Err("OpenAI GPT Image 2 要求总像素数在 655,360 至 8,294,400 之间".into());
+    }
+    Ok(())
 }
 
 fn infer_size(prompt: &str) -> (String, String) {
@@ -348,15 +356,6 @@ fn find_explicit_size(prompt: &str) -> Option<String> {
     None
 }
 
-fn endpoint(base_url: &str, path: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    if base.ends_with("/v1") {
-        format!("{base}{}", path.strip_prefix("/v1").unwrap_or(path))
-    } else {
-        format!("{base}{path}")
-    }
-}
-
 fn build_client(config: &AppConfig) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
@@ -401,7 +400,7 @@ fn prepare(
             size
         }
     };
-    let dimensions = validate_size(request.channel, &requested_size)?;
+    let dimensions = validate_size(&requested_size)?;
     let tier = size_tier(dimensions);
     let mut count = request.count as usize;
     if !(1..=10).contains(&count) {
@@ -420,9 +419,6 @@ fn prepare(
             count = 1;
         }
         Workflow::BatchEdit => {
-            if request.channel == Channel::Grok {
-                return Err("Grok 不支持批量编辑，请改用 Image2".into());
-            }
             if request.input_paths.is_empty() || request.input_paths.len() > 20 {
                 return Err("批量编辑必须选择 1–20 张图片".into());
             }
@@ -444,52 +440,48 @@ fn prepare(
             count = 1;
         }
     }
-    if request.channel == Channel::Grok && request.mask_path.is_some() {
-        return Err("Grok 不支持编辑蒙版".into());
-    }
-    if request.workflow != Workflow::Generate && request.channel == Channel::Image2 && tier == "4k"
+    let model = selected_model(&request, &config).to_owned();
+    if config.protocol == ImageProtocol::OpenAi
+        && openai_official(&config.base_url)
+        && model.starts_with("gpt-image-2")
     {
-        return Err("带参考图的 4K 已禁用；请先生成 1K/2K 结果，再使用文生图升至 4K".into());
+        validate_gpt_image_2_size(dimensions)?;
     }
-    if request.workflow == Workflow::Generate
-        && request.channel == Channel::Image2
-        && matches!(tier, "2k" | "4k")
-        && count > 1
+    if config.protocol != ImageProtocol::OpenAi && request.mask_path.is_some() {
+        return Err("当前图像协议不支持编辑蒙版".into());
+    }
+    if config.protocol == ImageProtocol::Gemini
+        && image_protocol::is_imagen(&model)
+        && request.workflow != Workflow::Generate
     {
+        return Err("Imagen 模型在此协议中仅支持文生图。编辑请选用 Gemini 图像模型".into());
+    }
+    if config.protocol == ImageProtocol::Xai
+        && request.workflow == Workflow::MultiReference
+        && request.input_paths.len() > image_protocol::XAI_MAX_IMAGES
+    {
+        return Err(format!(
+            "xAI 多图参考最多支持 {} 张图片",
+            image_protocol::XAI_MAX_IMAGES
+        ));
+    }
+    if config.protocol == ImageProtocol::OpenAi
+        && request.workflow != Workflow::Generate
+        && tier == "4k"
+    {
+        return Err("OpenAI 兼容协议下，带参考图的任务最高支持 2K".into());
+    }
+    if request.workflow == Workflow::Generate && matches!(tier, "2k" | "4k") && count > 1 {
         notes.push(format!(
             "{tier} 文生图仅允许 1 张，已将数量从 {count} 调整为 1"
         ));
         count = 1;
     }
-    let model = request
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|model| !model.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| match request.channel {
-            Channel::Image2 => config.image2_model.clone(),
-            Channel::Grok => config.grok_model.clone(),
-        });
-    let model = if request.channel == Channel::Image2
-        && matches!(tier, "2k" | "4k")
-        && !model.to_lowercase().contains("pro")
-    {
-        notes.push(format!("尺寸 {requested_size} 自动切换到 gpt-image-2-pro"));
-        "gpt-image-2-pro".into()
-    } else {
-        model
-    };
-    if request.channel == Channel::Grok && !model.to_lowercase().starts_with("grok-") {
-        return Err("Grok 通道必须使用 grok-imagine-image-* 模型".into());
-    }
-    if request.channel == Channel::Image2 && model.to_lowercase().starts_with("grok-") {
-        return Err("Image2 通道不能使用 Grok 模型".into());
-    }
-    let key = config::read_credential(request.channel)?.ok_or_else(|| match request.channel {
-        Channel::Image2 => "尚未配置 Image2 Key".to_string(),
-        Channel::Grok => "尚未配置 Grok Key".to_string(),
-    })?;
+    request.model = Some(model.clone());
+    request.size = Some(requested_size.clone());
+    config::validate_base_url(&config.base_url)?;
+    let key =
+        config::read_credential(&config, request.channel)?.ok_or("尚未配置图像服务 API Key")?;
     let gallery_dir = config.gallery_dir.clone().unwrap_or_else(|| {
         config::default_gallery_path()
             .to_string_lossy()
@@ -509,6 +501,15 @@ fn prepare(
         notes,
         cancelled,
     })
+}
+
+fn selected_model<'a>(request: &'a ImageJobRequest, config: &'a AppConfig) -> &'a str {
+    request
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .unwrap_or(&config.image2_model)
 }
 
 async fn wait_for_cancel(cancelled: Arc<AtomicBool>) {
@@ -558,11 +559,12 @@ async fn acquire_high_res_lock(
 
 async fn send_once(
     client: &reqwest::Client,
+    protocol: ImageProtocol,
     key: &str,
     request: &ApiRequest,
     cancelled: Arc<AtomicBool>,
 ) -> Result<ApiResponse, String> {
-    let mut builder = client.post(&request.url).bearer_auth(key);
+    let mut builder = image_protocol::authenticate(protocol, client.post(&request.url), key);
     if matches!(&request.body, RequestBody::Json(body) if body.get("stream").and_then(Value::as_bool) == Some(true))
     {
         builder = builder.header(reqwest::header::ACCEPT, "text/event-stream");
@@ -589,12 +591,7 @@ async fn send_once(
         _ = wait_for_cancel(cancelled.clone()) => return Err(CANCELLED.into()),
     };
     let status = response.status().as_u16();
-    let retry_after = response
-        .headers()
-        .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<f64>().ok())
-        .map(|seconds| seconds.clamp(0.0, 120.0));
+    let retry_after = parse_retry_after(response.headers().get(reqwest::header::RETRY_AFTER));
     let limit = image_io::MAX_RESPONSE_BYTES * 2;
     let mut bytes = Vec::new();
     loop {
@@ -613,6 +610,14 @@ async fn send_once(
         text: String::from_utf8_lossy(&bytes).into_owned(),
         retry_after,
     })
+}
+
+fn parse_retry_after(value: Option<&reqwest::header::HeaderValue>) -> Option<f64> {
+    value
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|seconds| seconds.is_finite())
+        .map(|seconds| seconds.clamp(0.0, 120.0))
 }
 
 fn error_detail(text: &str) -> String {
@@ -661,6 +666,7 @@ async fn call_with_retry(
         }
         let response = match send_once(
             &prepared.client,
+            prepared.config.protocol,
             &prepared.key,
             request,
             prepared.cancelled.clone(),
@@ -708,14 +714,6 @@ async fn call_with_retry(
             upstream_attempt + 1
         ));
         cancellable_sleep(Duration::from_secs_f64(seconds), prepared.cancelled.clone()).await?;
-    }
-}
-
-fn response_formats(config: &AppConfig) -> Vec<&'static str> {
-    match config.response_format.as_str() {
-        "url" => vec!["url"],
-        "b64_json" => vec!["b64_json"],
-        _ => vec!["url", "b64_json"],
     }
 }
 
@@ -832,40 +830,43 @@ fn data_url(image: &image_io::ValidatedImage) -> String {
     )
 }
 
-fn grok_resolution(dimensions: (u32, u32)) -> &'static str {
-    if dimensions.0.max(dimensions.1) >= 1600 {
-        "2k"
-    } else {
-        "1k"
+fn openai_official(base_url: &str) -> bool {
+    reqwest::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some("api.openai.com"))
+}
+
+fn openai_response_format(prepared: &PreparedJob) -> Option<&str> {
+    let model = prepared.model.as_str();
+    if openai_official(&prepared.config.base_url)
+        && (model.starts_with("gpt-image-") || model == "chatgpt-image-latest")
+    {
+        return None;
+    }
+    match prepared.config.response_format.as_str() {
+        format @ ("url" | "b64_json") => Some(format),
+        _ => None,
     }
 }
 
-fn grok_aspect_ratio((width, height): (u32, u32)) -> &'static str {
-    const RATIOS: &[(&str, f64)] = &[
-        ("1:1", 1.0),
-        ("16:9", 16.0 / 9.0),
-        ("9:16", 9.0 / 16.0),
-        ("4:3", 4.0 / 3.0),
-        ("3:4", 3.0 / 4.0),
-        ("3:2", 1.5),
-        ("2:3", 2.0 / 3.0),
-        ("2:1", 2.0),
-        ("1:2", 0.5),
-    ];
-    let ratio = width as f64 / height as f64;
-    RATIOS
-        .iter()
-        .min_by(|a, b| (a.1 - ratio).abs().total_cmp(&(b.1 - ratio).abs()))
-        .map(|entry| entry.0)
-        .unwrap_or("1:1")
+fn openai_endpoint(prepared: &PreparedJob, path: &str) -> String {
+    image_protocol::endpoint(ImageProtocol::OpenAi, &prepared.config.base_url, path)
 }
 
-fn common_json(prepared: &PreparedJob, format: &str) -> Value {
+fn allow_openai_fallback(prepared: &PreparedJob) -> bool {
+    !openai_official(&prepared.config.base_url)
+        && prepared
+            .request
+            .allow_fallback
+            .unwrap_or(prepared.config.allow_fallback)
+}
+
+fn common_json(prepared: &PreparedJob) -> Value {
     let mut body = json!({
         "model": prepared.model,
         "prompt": prepared.request.prompt,
-        "response_format": format,
     });
+    if let Some(format) = openai_response_format(prepared) {
+        body["response_format"] = Value::String(format.into());
+    }
     if let Some(quality) = prepared
         .request
         .model_quality
@@ -874,26 +875,26 @@ fn common_json(prepared: &PreparedJob, format: &str) -> Value {
     {
         body["quality"] = Value::String(quality.into());
     }
-    if prepared.request.channel == Channel::Image2 {
-        if let Some(moderation) = prepared
-            .request
-            .moderation
-            .as_deref()
-            .filter(|value| !value.is_empty() && *value != "auto")
-        {
-            body["moderation"] = Value::String(moderation.into());
-        }
+    if let Some(moderation) = prepared
+        .request
+        .moderation
+        .as_deref()
+        .filter(|value| !value.is_empty() && *value != "auto")
+    {
+        body["moderation"] = Value::String(moderation.into());
     }
     body
 }
 
-fn common_fields(prepared: &PreparedJob, format: &str, prompt: &str) -> Vec<(String, String)> {
+fn common_fields(prepared: &PreparedJob, prompt: &str) -> Vec<(String, String)> {
     let mut fields = vec![
         ("model".into(), prepared.model.clone()),
         ("prompt".into(), prompt.into()),
         ("size".into(), prepared.requested_size.clone()),
-        ("response_format".into(), format.into()),
     ];
+    if let Some(format) = openai_response_format(prepared) {
+        fields.push(("response_format".into(), format.into()));
+    }
     if let Some(quality) = prepared
         .request
         .model_quality
@@ -916,442 +917,256 @@ fn common_fields(prepared: &PreparedJob, format: &str, prompt: &str) -> Vec<(Str
     {
         fields.push(("moderation".into(), moderation.into()));
     }
-    if prepared.request.input_fidelity {
+    // The official GPT Image 2 endpoint always uses high input fidelity.
+    if prepared.request.input_fidelity
+        && !(openai_official(&prepared.config.base_url)
+            && (prepared.model == "gpt-image-2" || prepared.model.starts_with("gpt-image-2-")))
+    {
         fields.push(("input_fidelity".into(), "high".into()));
     }
     fields
 }
 
-async fn save_payloads(
-    prepared: &PreparedJob,
-    payloads: &[ImagePayload],
-    stem: &str,
-    normalize_grok: bool,
-) -> (Vec<image_io::SavedFile>, Vec<String>) {
-    let mut saved = Vec::new();
-    let mut errors = Vec::new();
-    for (index, payload) in payloads.iter().enumerate() {
-        match payload_bytes(prepared, payload).await.and_then(|bytes| {
-            let normalize = normalize_grok.then_some((
-                prepared.requested_dimensions,
-                prepared.config.grok_size_mode.as_str(),
-            ));
-            image_io::save_result(
-                &prepared.gallery_dir,
-                &format!("{stem}_{}", index + 1),
-                &bytes,
-                &prepared.request.output_format,
-                prepared.request.encoding_quality,
-                normalize,
-            )
-        }) {
-            Ok(file) => saved.push(file),
-            Err(error) => errors.push(format!("#{} {error}", index + 1)),
+impl OperationResult {
+    fn failed(error: String, notes: Vec<String>, used_fallback: bool) -> Self {
+        Self {
+            saved: vec![],
+            errors: vec![error],
+            notes,
+            used_fallback,
+            revised_prompt: None,
         }
     }
-    (saved, errors)
 }
 
-async fn generate_image2_one(prepared: &PreparedJob, index: usize) -> OperationResult {
-    let mut notes = Vec::new();
-    let mut errors = Vec::new();
-    let mut used_fallback = false;
-    let high = matches!(size_tier(prepared.requested_dimensions), "2k" | "4k");
-    let allow_fallback = prepared
-        .request
-        .allow_fallback
-        .unwrap_or(prepared.config.allow_fallback);
-    for format in response_formats(&prepared.config) {
-        let mut body = common_json(prepared, format);
-        body["n"] = json!(1);
-        body["size"] = Value::String(prepared.requested_size.clone());
-        if prepared.request.output_format != "auto" {
-            body["output_format"] = Value::String(prepared.request.output_format.clone());
-        }
-        let request = ApiRequest {
-            url: endpoint(&prepared.config.base_url, "/v1/images/generations"),
-            body: RequestBody::Json(body),
+async fn save_response(
+    prepared: &PreparedJob,
+    response: Result<ApiResponse, String>,
+    stem: &str,
+    notes: Vec<String>,
+    used_fallback: bool,
+) -> OperationResult {
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => return OperationResult::failed(error, notes, used_fallback),
+    };
+    if !(200..300).contains(&response.status) {
+        let detail = error_detail(&response.text).replace(&prepared.key, "[已隐藏]");
+        let error = if response.status == 0 {
+            detail
+        } else {
+            format!("HTTP {}: {detail}", response.status)
         };
-        let mut response = match call_with_retry(prepared, &request, high, high, &mut notes).await {
-            Ok(response) => response,
-            Err(error) => {
-                return OperationResult {
-                    saved: vec![],
-                    errors: vec![error],
-                    notes,
-                    used_fallback,
-                    revised_prompt: None,
-                }
-            }
-        };
-        if !(200..300).contains(&response.status)
-            && high
-            && allow_fallback
-            && FALLBACK.contains(&effective_status(response.status, &response.text))
-        {
-            used_fallback = true;
-            notes.push(format!(
-                "generations HTTP {}，降级到 chat stream；请求尺寸可能无法兑现",
-                response.status
-            ));
-            let mut fallback_body = json!({
-                "model": prepared.model,
-                "messages": [{"role":"user","content":prepared.request.prompt}],
-                "size": prepared.requested_size,
-                "stream": true,
-            });
-            if let Some(quality) = prepared
-                .request
-                .model_quality
-                .as_deref()
-                .filter(|value| !value.is_empty() && *value != "auto")
-            {
-                fallback_body["quality"] = Value::String(quality.into());
-            }
-            let fallback = ApiRequest {
-                url: endpoint(&prepared.config.base_url, "/v1/chat/completions"),
-                body: RequestBody::Json(fallback_body),
-            };
-            response = match call_with_retry(prepared, &fallback, true, high, &mut notes).await {
-                Ok(response) => response,
-                Err(error) => {
-                    return OperationResult {
-                        saved: vec![],
-                        errors: vec![error],
-                        notes,
-                        used_fallback,
-                        revised_prompt: None,
-                    }
-                }
-            };
-        }
-        if !(200..300).contains(&response.status) {
-            errors.push(format!(
-                "HTTP {}: {}",
-                response.status,
-                error_detail(&response.text)
-            ));
-            break;
-        }
-        let value = parse_response(&response.text);
-        let revised = revised_prompt(&value);
-        let payloads = collect_payloads(&value);
-        let (saved, save_errors) = save_payloads(
-            prepared,
-            &payloads[..payloads.len().min(1)],
-            &format!("gen_{}_{}", prepared.job_id, index + 1),
-            false,
-        )
-        .await;
-        if !saved.is_empty() {
-            if format == "b64_json" {
-                notes.push("URL 结果不可用，已通过 b64_json 落盘".into());
-            }
-            return OperationResult {
-                saved,
-                errors: save_errors,
-                notes,
-                used_fallback,
-                revised_prompt: revised,
-            };
-        }
-        errors.extend(save_errors);
+        return OperationResult::failed(error, notes, used_fallback);
     }
+    let value = parse_response(&response.text);
+    let protocol = prepared.config.protocol;
+    let payload = if protocol == ImageProtocol::Gemini {
+        image_protocol::gemini_images(&value)
+            .into_iter()
+            .next()
+            .map(ImagePayload::Base64)
+    } else {
+        collect_payloads(&value).into_iter().next()
+    };
+    let Some(payload) = payload else {
+        let reason = value
+            .pointer("/promptFeedback/blockReason")
+            .or_else(|| value.pointer("/candidates/0/finishReason"))
+            .and_then(Value::as_str)
+            .filter(|reason| *reason != "STOP")
+            .map(|reason| reason.replace(&prepared.key, "[已隐藏]"));
+        let error = reason.map_or_else(
+            || "服务响应中没有可保存的图片，请检查所选模型是否支持当前工作流".into(),
+            |reason| format!("服务未返回图片（{reason}）"),
+        );
+        return OperationResult::failed(error, notes, used_fallback);
+    };
+
+    let file = match payload_bytes(prepared, &payload).await.and_then(|bytes| {
+        image_io::save_result(
+            &prepared.gallery_dir,
+            &format!("{stem}_1"),
+            &bytes,
+            &prepared.request.output_format,
+            prepared.request.encoding_quality,
+            None,
+        )
+    }) {
+        Ok(file) => file,
+        Err(error) => return OperationResult::failed(error, notes, used_fallback),
+    };
     OperationResult {
-        saved: vec![],
-        errors,
+        saved: vec![file],
+        errors: vec![],
         notes,
         used_fallback,
-        revised_prompt: None,
+        revised_prompt: revised_prompt(&value),
     }
 }
 
-async fn generate_grok(prepared: &PreparedJob) -> OperationResult {
-    let mut notes = vec![format!(
-        "Grok 映射为 resolution={}、aspect_ratio={}",
-        grok_resolution(prepared.requested_dimensions),
-        grok_aspect_ratio(prepared.requested_dimensions)
-    )];
-    let mut errors = Vec::new();
-    for format in response_formats(&prepared.config) {
-        let mut body = common_json(prepared, format);
-        body["n"] = json!(prepared.count);
-        body["resolution"] = json!(grok_resolution(prepared.requested_dimensions));
-        body["aspect_ratio"] = json!(grok_aspect_ratio(prepared.requested_dimensions));
-        let request = ApiRequest {
-            url: endpoint(&prepared.config.base_url, "/v1/images/generations"),
+async fn native_one(
+    prepared: &PreparedJob,
+    prompt: &str,
+    images: &[image_io::ValidatedImage],
+    stem: &str,
+) -> OperationResult {
+    let protocol = prepared.config.protocol;
+    let dimensions = prepared.requested_dimensions;
+    let body = match protocol {
+        ImageProtocol::Gemini => {
+            image_protocol::gemini_request(&prepared.model, prompt, dimensions, images)
+        }
+        ImageProtocol::Xai => {
+            let format = if prepared.config.response_format == "url" {
+                "url"
+            } else {
+                "b64_json"
+            };
+            image_protocol::xai_request(&prepared.model, prompt, dimensions, images, format)
+        }
+        ImageProtocol::OpenAi => unreachable!("OpenAI uses its own request builders"),
+    };
+    let (path, body) = match body {
+        Ok(body) => body,
+        Err(error) => return OperationResult::failed(error, vec![], false),
+    };
+    let request = ApiRequest {
+        url: image_protocol::endpoint(protocol, &prepared.config.base_url, &path),
+        body: RequestBody::Json(body),
+    };
+    let high = matches!(size_tier(dimensions), "2k" | "4k");
+    let mut notes = Vec::new();
+    let response = call_with_retry(prepared, &request, true, high, &mut notes).await;
+    save_response(prepared, response, stem, notes, false).await
+}
+
+fn fallback_status(response: &Result<ApiResponse, String>) -> Option<u16> {
+    let response = response.as_ref().ok()?;
+    FALLBACK
+        .contains(&effective_status(response.status, &response.text))
+        .then_some(response.status)
+}
+
+async fn generate_one(prepared: &PreparedJob, index: usize) -> OperationResult {
+    let stem = format!("gen_{}_{}", prepared.job_id, index + 1);
+    if prepared.config.protocol != ImageProtocol::OpenAi {
+        return native_one(prepared, &prepared.request.prompt, &[], &stem).await;
+    }
+
+    let mut notes = Vec::new();
+    let high = matches!(size_tier(prepared.requested_dimensions), "2k" | "4k");
+    let mut body = common_json(prepared);
+    body["n"] = json!(1);
+    body["size"] = Value::String(prepared.requested_size.clone());
+    if prepared.request.output_format != "auto" {
+        body["output_format"] = Value::String(prepared.request.output_format.clone());
+    }
+    let request = ApiRequest {
+        url: openai_endpoint(prepared, "/images/generations"),
+        body: RequestBody::Json(body),
+    };
+    let response = call_with_retry(prepared, &request, high, high, &mut notes).await;
+    if let Some(status) =
+        fallback_status(&response).filter(|_| high && allow_openai_fallback(prepared))
+    {
+        notes.push(format!(
+            "generations HTTP {status}，降级到 chat stream；请求尺寸可能无法兑现"
+        ));
+        let mut body = json!({
+            "model": prepared.model,
+            "messages": [{"role":"user","content":prepared.request.prompt}],
+            "size": prepared.requested_size,
+            "stream": true,
+        });
+        if let Some(quality) = prepared
+            .request
+            .model_quality
+            .as_deref()
+            .filter(|value| !value.is_empty() && *value != "auto")
+        {
+            body["quality"] = Value::String(quality.into());
+        }
+        let fallback = ApiRequest {
+            url: openai_endpoint(prepared, "/chat/completions"),
             body: RequestBody::Json(body),
         };
-        let response = match call_with_retry(prepared, &request, true, false, &mut notes).await {
-            Ok(response) => response,
-            Err(error) => {
-                return OperationResult {
-                    saved: vec![],
-                    errors: vec![error],
-                    notes,
-                    used_fallback: false,
-                    revised_prompt: None,
-                }
-            }
-        };
-        if !(200..300).contains(&response.status) {
-            errors.push(format!(
-                "HTTP {}: {}",
-                response.status,
-                error_detail(&response.text)
-            ));
-            break;
-        }
-        let value = parse_response(&response.text);
-        let payloads = collect_payloads(&value);
-        let limit = payloads.len().min(prepared.count);
-        let (saved, save_errors) = save_payloads(
-            prepared,
-            &payloads[..limit],
-            &format!("grok_{}", prepared.job_id),
-            true,
-        )
-        .await;
-        if !saved.is_empty() {
-            if saved.len() < prepared.count {
-                notes.push(format!(
-                    "Grok 返回 {} 张，少于请求的 {} 张",
-                    saved.len(),
-                    prepared.count
-                ));
-            }
-            return OperationResult {
-                saved,
-                errors: save_errors,
-                notes,
-                used_fallback: false,
-                revised_prompt: revised_prompt(&value),
-            };
-        }
-        errors.extend(save_errors);
+        let response = call_with_retry(prepared, &fallback, true, high, &mut notes).await;
+        return save_response(prepared, response, &stem, notes, true).await;
     }
-    OperationResult {
-        saved: vec![],
-        errors,
-        notes,
-        used_fallback: false,
-        revised_prompt: None,
+    save_response(prepared, response, &stem, notes, false).await
+}
+
+fn upload_part(source: &image_io::ValidatedImage, field: &str, default_name: &str) -> FilePart {
+    FilePart {
+        field: field.into(),
+        filename: source
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(default_name)
+            .into(),
+        mime: source.mime.into(),
+        bytes: source.bytes.clone(),
     }
 }
 
 async fn edit_one(prepared: &PreparedJob, path: &str, index: usize) -> OperationResult {
-    let mut notes = Vec::new();
-    let mut errors = Vec::new();
+    let stem = format!("edit_{}_{}", prepared.job_id, index + 1);
     let source = match image_io::validate_image_path(path, &format!("源图片 #{}", index + 1)) {
         Ok(source) => source,
-        Err(error) => {
-            return OperationResult {
-                saved: vec![],
-                errors: vec![error],
-                notes,
-                used_fallback: false,
-                revised_prompt: None,
-            }
-        }
+        Err(error) => return OperationResult::failed(error, vec![], false),
     };
-    if prepared.request.channel == Channel::Grok {
-        let mut body = common_json(prepared, "url");
-        body["n"] = json!(1);
-        body["resolution"] = json!(grok_resolution(prepared.requested_dimensions));
-        body["aspect_ratio"] = json!(grok_aspect_ratio(prepared.requested_dimensions));
-        body["reference_image"] = Value::String(data_url(&source));
-        for format in response_formats(&prepared.config) {
-            body["response_format"] = Value::String(format.into());
-            let request = ApiRequest {
-                url: endpoint(&prepared.config.base_url, "/v1/images/generations"),
-                body: RequestBody::Json(body.clone()),
-            };
-            let response = match call_with_retry(prepared, &request, true, false, &mut notes).await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    return OperationResult {
-                        saved: vec![],
-                        errors: vec![error],
-                        notes,
-                        used_fallback: false,
-                        revised_prompt: None,
-                    }
-                }
-            };
-            if !(200..300).contains(&response.status) {
-                errors.push(format!(
-                    "HTTP {}: {}",
-                    response.status,
-                    error_detail(&response.text)
-                ));
-                break;
-            }
-            let value = parse_response(&response.text);
-            let payloads = collect_payloads(&value);
-            let (saved, save_errors) = save_payloads(
-                prepared,
-                &payloads[..payloads.len().min(1)],
-                &format!("edit_{}_{}", prepared.job_id, index + 1),
-                true,
-            )
-            .await;
-            if !saved.is_empty() {
-                return OperationResult {
-                    saved,
-                    errors: save_errors,
-                    notes,
-                    used_fallback: false,
-                    revised_prompt: revised_prompt(&value),
-                };
-            }
-            errors.extend(save_errors);
-        }
-        return OperationResult {
-            saved: vec![],
-            errors,
-            notes,
-            used_fallback: false,
-            revised_prompt: None,
-        };
+    if prepared.config.protocol != ImageProtocol::OpenAi {
+        return native_one(prepared, &prepared.request.prompt, &[source], &stem).await;
     }
 
     let mask = match prepared.request.mask_path.as_deref() {
         Some(mask_path) => match image_io::validate_mask(mask_path, source.dimensions) {
             Ok(mask) => Some(mask),
-            Err(error) => {
-                return OperationResult {
-                    saved: vec![],
-                    errors: vec![error],
-                    notes,
-                    used_fallback: false,
-                    revised_prompt: None,
-                }
-            }
+            Err(error) => return OperationResult::failed(error, vec![], false),
         },
         None => None,
     };
+    let mut files = vec![upload_part(&source, "image", "image.png")];
+    if let Some(mask) = &mask {
+        files.push(upload_part(mask, "mask", "mask.png"));
+    }
+    let request = ApiRequest {
+        url: openai_endpoint(prepared, "/images/edits"),
+        body: RequestBody::Multipart {
+            fields: common_fields(prepared, &prepared.request.prompt),
+            files,
+        },
+    };
     let high = matches!(size_tier(prepared.requested_dimensions), "2k" | "4k");
-    let allow_fallback = prepared
-        .request
-        .allow_fallback
-        .unwrap_or(prepared.config.allow_fallback);
-    let mut used_fallback = false;
-    for format in response_formats(&prepared.config) {
-        let mut files = vec![FilePart {
-            field: "image".into(),
-            filename: source
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("image.png")
-                .into(),
-            mime: source.mime.into(),
-            bytes: source.bytes.clone(),
-        }];
+    let mut notes = Vec::new();
+    let response = call_with_retry(prepared, &request, high, high, &mut notes).await;
+    if let Some(status) = fallback_status(&response).filter(|_| allow_openai_fallback(prepared)) {
+        notes.push(format!(
+            "edits HTTP {status}，降级到 chat stream；请求尺寸可能无法兑现"
+        ));
+        let mut content = vec![
+            json!({"type":"text","text":format!("Edit the attached image. Output the full image at {}. Instruction:\n{}", prepared.requested_size, prepared.request.prompt)}),
+            json!({"type":"image_url","image_url":{"url":data_url(&source)}}),
+        ];
         if let Some(mask) = &mask {
-            files.push(FilePart {
-                field: "mask".into(),
-                filename: "mask.png".into(),
-                mime: "image/png".into(),
-                bytes: mask.bytes.clone(),
-            });
+            content.insert(0, json!({"type":"text","text":"The second image is an alpha mask. Only transparent pixels may change."}));
+            content.push(json!({"type":"image_url","image_url":{"url":data_url(mask)}}));
         }
-        let request = ApiRequest {
-            url: endpoint(&prepared.config.base_url, "/v1/images/edits"),
-            body: RequestBody::Multipart {
-                fields: common_fields(prepared, format, &prepared.request.prompt),
-                files,
-            },
+        let fallback = ApiRequest {
+            url: openai_endpoint(prepared, "/chat/completions"),
+            body: RequestBody::Json(
+                json!({"model":prepared.model,"messages":[{"role":"user","content":content}],"stream":true}),
+            ),
         };
-        let mut response = match call_with_retry(prepared, &request, high, high, &mut notes).await {
-            Ok(response) => response,
-            Err(error) => {
-                return OperationResult {
-                    saved: vec![],
-                    errors: vec![error],
-                    notes,
-                    used_fallback,
-                    revised_prompt: None,
-                }
-            }
-        };
-        if !(200..300).contains(&response.status)
-            && allow_fallback
-            && FALLBACK.contains(&effective_status(response.status, &response.text))
-        {
-            used_fallback = true;
-            notes.push(format!(
-                "edits HTTP {}，降级到 chat stream；请求尺寸可能无法兑现",
-                response.status
-            ));
-            let mut content = vec![
-                json!({"type":"text","text":format!("Edit the attached image. Output the full image at {}. Instruction:\n{}", prepared.requested_size, prepared.request.prompt)}),
-                json!({"type":"image_url","image_url":{"url":data_url(&source)}}),
-            ];
-            if let Some(mask) = &mask {
-                content.insert(0, json!({"type":"text","text":"The second image is an alpha mask. Only transparent pixels may change."}));
-                content.push(json!({"type":"image_url","image_url":{"url":data_url(mask)}}));
-            }
-            let fallback = ApiRequest {
-                url: endpoint(&prepared.config.base_url, "/v1/chat/completions"),
-                body: RequestBody::Json(
-                    json!({"model":prepared.model,"messages":[{"role":"user","content":content}],"stream":true}),
-                ),
-            };
-            response = match call_with_retry(prepared, &fallback, high, high, &mut notes).await {
-                Ok(response) => response,
-                Err(error) => {
-                    return OperationResult {
-                        saved: vec![],
-                        errors: vec![error],
-                        notes,
-                        used_fallback,
-                        revised_prompt: None,
-                    }
-                }
-            };
-        }
-        if !(200..300).contains(&response.status) {
-            errors.push(format!(
-                "HTTP {}: {}",
-                response.status,
-                error_detail(&response.text)
-            ));
-            break;
-        }
-        let value = parse_response(&response.text);
-        let payloads = collect_payloads(&value);
-        let (saved, save_errors) = save_payloads(
-            prepared,
-            &payloads[..payloads.len().min(1)],
-            &format!("edit_{}_{}", prepared.job_id, index + 1),
-            false,
-        )
-        .await;
-        if !saved.is_empty() {
-            return OperationResult {
-                saved,
-                errors: save_errors,
-                notes,
-                used_fallback,
-                revised_prompt: revised_prompt(&value),
-            };
-        }
-        errors.extend(save_errors);
+        let response = call_with_retry(prepared, &fallback, high, high, &mut notes).await;
+        return save_response(prepared, response, &stem, notes, true).await;
     }
-    OperationResult {
-        saved: vec![],
-        errors,
-        notes,
-        used_fallback,
-        revised_prompt: None,
-    }
+    save_response(prepared, response, &stem, notes, false).await
 }
 
 async fn multi_reference(prepared: &PreparedJob) -> OperationResult {
-    let mut notes = Vec::new();
-    let mut errors = Vec::new();
     let mut sources = Vec::new();
     let mut total = 0usize;
     for (index, path) in prepared.request.input_paths.iter().enumerate() {
@@ -1359,202 +1174,52 @@ async fn multi_reference(prepared: &PreparedJob) -> OperationResult {
             Ok(source) => {
                 total += source.bytes.len();
                 if total > image_io::MAX_TOTAL_INPUT_BYTES {
-                    return OperationResult {
-                        saved: vec![],
-                        errors: vec!["参考图总大小超过 8MB".into()],
-                        notes,
-                        used_fallback: false,
-                        revised_prompt: None,
-                    };
+                    return OperationResult::failed("参考图总大小超过 8MB".into(), vec![], false);
                 }
                 sources.push(source);
             }
-            Err(error) => {
-                return OperationResult {
-                    saved: vec![],
-                    errors: vec![error],
-                    notes,
-                    used_fallback: false,
-                    revised_prompt: None,
-                }
-            }
+            Err(error) => return OperationResult::failed(error, vec![], false),
         }
     }
+    let stem = format!("multiref_{}", prepared.job_id);
     let full_prompt = format!(
         "Reference images are provided. Synthesize their visual elements into ONE single new image. Do not create a collage unless explicitly requested.\n\nInstruction:\n{}",
         prepared.request.prompt
     );
-    if prepared.request.channel == Channel::Grok {
-        let image_urls: Vec<_> = sources.iter().map(data_url).collect();
-        for format in response_formats(&prepared.config) {
-            let mut body = common_json(prepared, format);
-            body["prompt"] = Value::String(full_prompt.clone());
-            body["n"] = json!(1);
-            body["resolution"] = json!(grok_resolution(prepared.requested_dimensions));
-            body["aspect_ratio"] = json!(grok_aspect_ratio(prepared.requested_dimensions));
-            body["image_urls"] = json!(image_urls);
-            let request = ApiRequest {
-                url: endpoint(&prepared.config.base_url, "/v1/images/generations"),
-                body: RequestBody::Json(body),
-            };
-            let response = match call_with_retry(prepared, &request, true, false, &mut notes).await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    return OperationResult {
-                        saved: vec![],
-                        errors: vec![error],
-                        notes,
-                        used_fallback: false,
-                        revised_prompt: None,
-                    }
-                }
-            };
-            if !(200..300).contains(&response.status) {
-                errors.push(format!(
-                    "HTTP {}: {}",
-                    response.status,
-                    error_detail(&response.text)
-                ));
-                break;
-            }
-            let value = parse_response(&response.text);
-            let payloads = collect_payloads(&value);
-            let (saved, save_errors) = save_payloads(
-                prepared,
-                &payloads[..payloads.len().min(1)],
-                &format!("multiref_{}", prepared.job_id),
-                true,
-            )
-            .await;
-            if !saved.is_empty() {
-                return OperationResult {
-                    saved,
-                    errors: save_errors,
-                    notes,
-                    used_fallback: false,
-                    revised_prompt: revised_prompt(&value),
-                };
-            }
-            errors.extend(save_errors);
-        }
-        return OperationResult {
-            saved: vec![],
-            errors,
-            notes,
-            used_fallback: false,
-            revised_prompt: None,
-        };
+    if prepared.config.protocol != ImageProtocol::OpenAi {
+        return native_one(prepared, &full_prompt, &sources, &stem).await;
     }
 
+    let request = ApiRequest {
+        url: openai_endpoint(prepared, "/images/edits"),
+        body: RequestBody::Multipart {
+            fields: common_fields(prepared, &full_prompt),
+            files: sources
+                .iter()
+                .map(|source| upload_part(source, "image[]", "reference.png"))
+                .collect(),
+        },
+    };
     let high = size_tier(prepared.requested_dimensions) == "2k";
-    let allow_fallback = prepared
-        .request
-        .allow_fallback
-        .unwrap_or(prepared.config.allow_fallback);
-    let image_urls: Vec<_> = sources.iter().map(data_url).collect();
-    let mut used_fallback = false;
-    for format in response_formats(&prepared.config) {
-        let files = sources
-            .iter()
-            .map(|source| FilePart {
-                field: "image[]".into(),
-                filename: source
-                    .path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("reference.png")
-                    .into(),
-                mime: source.mime.into(),
-                bytes: source.bytes.clone(),
-            })
-            .collect();
-        let request = ApiRequest {
-            url: endpoint(&prepared.config.base_url, "/v1/images/edits"),
-            body: RequestBody::Multipart {
-                fields: common_fields(prepared, format, &full_prompt),
-                files,
-            },
+    let mut notes = Vec::new();
+    let response = call_with_retry(prepared, &request, high, high, &mut notes).await;
+    if let Some(status) = fallback_status(&response).filter(|_| allow_openai_fallback(prepared)) {
+        notes.push(format!("多图 edits HTTP {status}，降级到 chat stream"));
+        let image_urls: Vec<_> = sources.iter().map(data_url).collect();
+        let fallback = ApiRequest {
+            url: openai_endpoint(prepared, "/chat/completions"),
+            body: RequestBody::Json(json!({
+                "model":prepared.model,
+                "messages":[{"role":"user","content":full_prompt}],
+                "image_urls":image_urls,
+                "size":prepared.requested_size,
+                "stream":true,
+            })),
         };
-        let mut response = match call_with_retry(prepared, &request, high, high, &mut notes).await {
-            Ok(response) => response,
-            Err(error) => {
-                return OperationResult {
-                    saved: vec![],
-                    errors: vec![error],
-                    notes,
-                    used_fallback,
-                    revised_prompt: None,
-                }
-            }
-        };
-        if !(200..300).contains(&response.status)
-            && allow_fallback
-            && FALLBACK.contains(&effective_status(response.status, &response.text))
-        {
-            used_fallback = true;
-            notes.push(format!(
-                "多图 edits HTTP {}，降级到 chat stream",
-                response.status
-            ));
-            let fallback = ApiRequest {
-                url: endpoint(&prepared.config.base_url, "/v1/chat/completions"),
-                body: RequestBody::Json(json!({
-                    "model":prepared.model,
-                    "messages":[{"role":"user","content":full_prompt}],
-                    "image_urls":image_urls,
-                    "size":prepared.requested_size,
-                    "stream":true,
-                })),
-            };
-            response = match call_with_retry(prepared, &fallback, high, high, &mut notes).await {
-                Ok(response) => response,
-                Err(error) => {
-                    return OperationResult {
-                        saved: vec![],
-                        errors: vec![error],
-                        notes,
-                        used_fallback,
-                        revised_prompt: None,
-                    }
-                }
-            };
-        }
-        if !(200..300).contains(&response.status) {
-            errors.push(format!(
-                "HTTP {}: {}",
-                response.status,
-                error_detail(&response.text)
-            ));
-            break;
-        }
-        let value = parse_response(&response.text);
-        let payloads = collect_payloads(&value);
-        let (saved, save_errors) = save_payloads(
-            prepared,
-            &payloads[..payloads.len().min(1)],
-            &format!("multiref_{}", prepared.job_id),
-            false,
-        )
-        .await;
-        if !saved.is_empty() {
-            return OperationResult {
-                saved,
-                errors: save_errors,
-                notes,
-                used_fallback,
-                revised_prompt: revised_prompt(&value),
-            };
-        }
-        errors.extend(save_errors);
+        let response = call_with_retry(prepared, &fallback, high, high, &mut notes).await;
+        return save_response(prepared, response, &stem, notes, true).await;
     }
-    OperationResult {
-        saved: vec![],
-        errors,
-        notes,
-        used_fallback,
-        revised_prompt: None,
-    }
+    save_response(prepared, response, &stem, notes, false).await
 }
 
 fn emit_progress(app: &AppHandle, job_id: &str, completed: usize, total: usize, message: &str) {
@@ -1591,6 +1256,8 @@ fn persist_job_start(prepared: &PreparedJob) -> Result<gallery::JobRecord, Strin
             Channel::Grok => "grok",
         }
         .into(),
+        protocol: Some(prepared.config.protocol),
+        api_base_url: Some(prepared.config.base_url.clone()),
         model: prepared.model.clone(),
         requested_size: prepared.requested_size.clone(),
         status: "running".into(),
@@ -1662,6 +1329,7 @@ fn persist_result(
                 Channel::Grok => "grok",
             }
             .into(),
+            protocol: Some(prepared.config.protocol),
             model: prepared.model.clone(),
             requested_size: prepared.requested_size.clone(),
             actual_size: Some(saved.actual_size),
@@ -1680,21 +1348,49 @@ pub async fn run_job(
     manager: &JobManager,
     app: &AppHandle,
 ) -> Result<ImageJobResponse, String> {
+    run_job_with_config(request, config::read_config()?, manager, app).await
+}
+
+pub async fn retry_job(
+    request: ImageJobRequest,
+    protocol: Option<ImageProtocol>,
+    api_base_url: Option<String>,
+    manager: &JobManager,
+    app: &AppHandle,
+) -> Result<ImageJobResponse, String> {
+    let config = config::read_config()?;
+    let original_protocol = protocol.unwrap_or_default();
+    if original_protocol != config.protocol
+        || api_base_url.as_deref().is_some_and(|url| {
+            !config::same_api_target(original_protocol, url, config.protocol, &config.base_url)
+        })
+    {
+        return Err("当前 API 地址或协议与原任务不同，请切回原服务后重试".into());
+    }
+    run_job_with_config(request, config, manager, app).await
+}
+
+async fn run_job_with_config(
+    request: ImageJobRequest,
+    config: AppConfig,
+    manager: &JobManager,
+    app: &AppHandle,
+) -> Result<ImageJobResponse, String> {
     let job_id = gallery::generate_id("job");
     let cancelled = manager.begin(&job_id)?;
-    let result = run_job_inner(request, job_id.clone(), cancelled, app).await;
+    let result = run_job_inner(request, config, job_id.clone(), cancelled, app).await;
     manager.finish(&job_id);
     result
 }
 
 async fn run_job_inner(
     request: ImageJobRequest,
+    config: AppConfig,
     job_id: String,
     cancelled: Arc<AtomicBool>,
     app: &AppHandle,
 ) -> Result<ImageJobResponse, String> {
     let started_at = Instant::now();
-    let config = config::read_config()?;
     let prepared = prepare(request, config, job_id.clone(), cancelled)?;
     let mut job_record = persist_job_start(&prepared)?;
     let total = prepared.count;
@@ -1702,9 +1398,6 @@ async fn run_job_inner(
     let mut operations: Vec<(usize, Option<String>, OperationResult)> = Vec::new();
 
     match prepared.request.workflow {
-        Workflow::Generate if prepared.request.channel == Channel::Grok => {
-            operations.push((0, None, generate_grok(&prepared).await));
-        }
         Workflow::Generate => {
             let concurrent = prepared.count > 1
                 && !prepared.model.to_lowercase().contains("pro")
@@ -1717,9 +1410,9 @@ async fn run_job_inner(
                         let index = *index;
                         handles.push((
                             index,
-                            tauri::async_runtime::spawn(async move {
-                                generate_image2_one(&task, index).await
-                            }),
+                            tauri::async_runtime::spawn(
+                                async move { generate_one(&task, index).await },
+                            ),
                         ));
                     }
                     for (index, handle) in handles {
@@ -1733,7 +1426,7 @@ async fn run_job_inner(
                     if prepared.cancelled.load(Ordering::SeqCst) {
                         break;
                     }
-                    operations.push((index, None, generate_image2_one(&prepared, index).await));
+                    operations.push((index, None, generate_one(&prepared, index).await));
                     emit_progress(app, &job_id, operations.len(), total, "正在保存生成结果");
                 }
             }
@@ -1930,69 +1623,136 @@ pub async fn test_channel(
     channel: Channel,
     key_override: Option<String>,
     base_url: Option<String>,
+    protocol: Option<ImageProtocol>,
+    use_shell_proxy: Option<bool>,
 ) -> Result<ChannelTestResult, String> {
     let mut config = config::read_config()?;
-    if let Some(base_url) = base_url.filter(|value| !value.trim().is_empty()) {
-        config.base_url = base_url.trim().trim_end_matches('/').into();
-    }
+    let base_url = config::validate_base_url(base_url.as_deref().unwrap_or(&config.base_url))?;
+    let protocol = protocol.unwrap_or(config.protocol);
     let key = match normalize_test_key(key_override) {
         Some(key) => key,
-        None => config::read_credential(channel)?.ok_or("请先输入或保存 API Key")?,
+        None if !config::same_api_target(
+            config.protocol,
+            &config.base_url,
+            protocol,
+            &base_url,
+        ) =>
+        {
+            return Err("检索新 API 地址或协议的模型前，请输入该服务的 API Key".into());
+        }
+        None => config::read_credential(&config, channel)?.ok_or("请先输入或保存 API Key")?,
     };
+    config.use_shell_proxy = use_shell_proxy.unwrap_or(config.use_shell_proxy);
     let client = build_client(&config)?;
-    let response = client
-        .get(endpoint(&config.base_url, "/v1/models"))
-        .bearer_auth(key)
-        .send()
-        .await
-        .map_err(|e| format!("连接失败: {e}"))?;
-    let status = response.status().as_u16();
-    let text = response
-        .text()
-        .await
-        .map_err(|e| format!("读取模型列表失败: {e}"))?;
-    if matches!(status, 401 | 403) {
-        return Err(credential_rejection_message(&config.base_url, status));
-    }
-    if !(200..300).contains(&status) {
-        return Err(format!(
-            "模型列表返回 HTTP {status}: {}",
-            error_detail(&text)
-        ));
-    }
-    let value: Value = serde_json::from_str(&text).map_err(|_| "服务未返回可识别的模型列表")?;
-    let models: Vec<String> = value
-        .get("data")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_string))
-        .collect();
-    let valid = match channel {
-        Channel::Image2 => models.iter().any(|model| model.starts_with("gpt-image-2")),
-        Channel::Grok => models
-            .iter()
-            .any(|model| model.starts_with("grok-imagine-image-")),
+    let models = discover_models(&client, protocol, &base_url, &key).await?;
+    let message = if models.is_empty() {
+        "连接成功，服务没有列出图像模型。可以手动输入模型名称".into()
+    } else {
+        format!("检索到 {} 个模型，实际生图能力由所选模型决定", models.len())
     };
-    if !valid {
-        return Err(match channel {
-            Channel::Image2 => "该 Key 所在分组看不到 gpt-image-2 系列模型".into(),
-            Channel::Grok => "该 Key 所在分组看不到 grok-imagine-image-* 模型".into(),
-        });
-    }
     Ok(ChannelTestResult {
         channel,
         status: "verified".into(),
         models,
-        message: "连接与模型分组验证通过".into(),
+        message,
     })
+}
+
+async fn discover_models(
+    client: &reqwest::Client,
+    protocol: ImageProtocol,
+    base_url: &str,
+    key: &str,
+) -> Result<Vec<String>, String> {
+    const MAX_MODEL_PAGES: usize = 20;
+    const MAX_MODEL_PAGE_BYTES: usize = 4 * 1024 * 1024;
+
+    let mut path = if protocol == ImageProtocol::Xai {
+        "/image-generation-models"
+    } else {
+        "/models"
+    };
+    let mut token: Option<String> = None;
+    let mut seen_tokens = HashSet::new();
+    let mut models = BTreeSet::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    for _ in 0..MAX_MODEL_PAGES {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("检索模型超时".into());
+        }
+        let url = image_protocol::endpoint(protocol, base_url, path);
+        let mut builder = image_protocol::authenticate(protocol, client.get(url), key);
+        if let Some(token) = &token {
+            builder = builder.query(&[("pageToken", token)]);
+        }
+        let mut response = builder
+            .timeout(remaining)
+            .send()
+            .await
+            .map_err(|e| format!("连接模型列表失败: {}", e.without_url()))?;
+        let status = response.status().as_u16();
+        if matches!(status, 401 | 403) {
+            return Err(credential_rejection_message(base_url, status));
+        }
+        if matches!(status, 404 | 405) && path == "/image-generation-models" {
+            path = "/models";
+            continue;
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| format!("读取模型列表失败: {}", e.without_url()))?
+        {
+            if bytes.len().saturating_add(chunk.len()) > MAX_MODEL_PAGE_BYTES {
+                return Err("模型列表单页响应超过 4MB".into());
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !(200..300).contains(&status) {
+            let detail = error_detail(&String::from_utf8_lossy(&bytes)).replace(key, "[已隐藏]");
+            return Err(format!("模型列表返回 HTTP {status}: {detail}"));
+        }
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "服务未返回可识别的模型列表")?;
+        let list_key = if protocol == ImageProtocol::Gemini || path == "/image-generation-models" {
+            "models"
+        } else {
+            "data"
+        };
+        if !value.get(list_key).is_some_and(Value::is_array)
+            && !(protocol == ImageProtocol::Gemini
+                && value.as_object().is_some_and(|object| object.is_empty()))
+        {
+            return Err("服务未返回可识别的模型列表，可手动输入模型名称".into());
+        }
+        models.extend(image_protocol::parse_models(protocol, &value));
+        token = value
+            .get("nextPageToken")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        match &token {
+            Some(token) if protocol == ImageProtocol::Gemini => {
+                if !seen_tokens.insert(token.clone()) {
+                    return Err("服务重复返回相同的模型列表分页标记".into());
+                }
+            }
+            _ => {
+                let mut models: Vec<_> = models.into_iter().collect();
+                image_protocol::shortlist_models(protocol, base_url, &mut models);
+                return Ok(models);
+            }
+        }
+    }
+    Err("模型列表分页过多，请手动输入模型名称".into())
 }
 
 #[derive(Debug, Serialize)]
 pub struct Capabilities {
     pub workflows: Vec<&'static str>,
-    pub image2_models: Vec<&'static str>,
-    pub grok_models: Vec<&'static str>,
+    pub protocols: [ImageProtocol; 3],
     pub recommended_sizes: Vec<&'static str>,
     pub max_generate_count: u8,
     pub max_batch_inputs: u8,
@@ -2002,12 +1762,10 @@ pub struct Capabilities {
 pub fn capabilities() -> Capabilities {
     Capabilities {
         workflows: vec!["generate", "edit", "batch_edit", "multi_reference"],
-        image2_models: vec!["gpt-image-2", "gpt-image-2-pro"],
-        grok_models: vec![
-            "grok-imagine-image-lite",
-            "grok-imagine-image",
-            "grok-imagine-image-pro",
-            "grok-imagine-image-edit",
+        protocols: [
+            ImageProtocol::OpenAi,
+            ImageProtocol::Gemini,
+            ImageProtocol::Xai,
         ],
         recommended_sizes: vec![
             "1024x1024",
@@ -2039,22 +1797,118 @@ mod tests {
     }
 
     #[test]
-    fn validates_image2_alignment() {
-        assert!(validate_size(Channel::Image2, "1024x1024").is_ok());
-        assert!(validate_size(Channel::Image2, "1001x1000").is_err());
-        assert!(validate_size(Channel::Grok, "1001x1000").is_ok());
+    fn validates_size_alignment_and_bounds() {
+        assert!(validate_size("1024x1024").is_ok());
+        assert!(validate_size("1001x1000").is_err());
+        assert!(validate_size("4096x4104").is_err());
+    }
+
+    #[test]
+    fn official_gpt_image_2_rejects_incompatible_custom_sizes() {
+        assert!(validate_gpt_image_2_size((3840, 2160)).is_ok());
+        assert!(validate_gpt_image_2_size((1032, 1024)).is_err());
+        assert!(validate_gpt_image_2_size((3072, 3072)).is_err());
+        assert!(validate_gpt_image_2_size((256, 1024)).is_err());
+        assert!(validate_gpt_image_2_size((512, 512)).is_err());
     }
 
     #[test]
     fn normalizes_base_urls_with_or_without_v1() {
         assert_eq!(
-            endpoint("https://example.test", "/v1/images/generations"),
+            image_protocol::endpoint(
+                ImageProtocol::OpenAi,
+                "https://example.test",
+                "/images/generations"
+            ),
             "https://example.test/v1/images/generations"
         );
         assert_eq!(
-            endpoint("https://example.test/v1", "/v1/images/generations"),
+            image_protocol::endpoint(
+                ImageProtocol::OpenAi,
+                "https://example.test/v1",
+                "/images/generations"
+            ),
             "https://example.test/v1/images/generations"
         );
+    }
+
+    #[test]
+    fn high_resolution_preserves_configured_and_explicit_models() {
+        let mut request: ImageJobRequest = serde_json::from_value(json!({
+            "channel": "image2", "workflow": "generate", "size": "3840x2160", "prompt": "a forest"
+        }))
+        .unwrap();
+        let config = AppConfig::default();
+        assert_eq!(selected_model(&request, &config), "gpt-image-2");
+        request.model = Some("  custom/image-alias  ".into());
+        assert_eq!(selected_model(&request, &config), "custom/image-alias");
+    }
+
+    #[test]
+    fn retry_after_rejects_non_finite_numbers_and_caps_wait() {
+        use reqwest::header::HeaderValue;
+        assert_eq!(
+            parse_retry_after(Some(&HeaderValue::from_static("NaN"))),
+            None
+        );
+        assert_eq!(
+            parse_retry_after(Some(&HeaderValue::from_static("10000"))),
+            Some(120.0)
+        );
+    }
+
+    #[test]
+    fn discovers_gemini_models_across_pages_using_header_auth() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for (path, body) in [
+                (
+                    "/v1beta/models",
+                    r#"{"models":[{"name":"models/custom-image"}],"nextPageToken":"2+3"}"#,
+                ),
+                (
+                    "/v1beta/models?pageToken=2%2B3",
+                    r#"{"models":[{"name":"models/custom-image"},{"name":"models/second-image"}]}"#,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let request: Vec<_> = BufReader::new(&mut stream)
+                    .lines()
+                    .map(Result::unwrap)
+                    .take_while(|line| !line.is_empty())
+                    .collect();
+                assert_eq!(request[0], format!("GET {path} HTTP/1.1"));
+                assert!(request
+                    .iter()
+                    .any(|line| line.eq_ignore_ascii_case("x-goog-api-key: fixture-key")));
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let client = build_client(&AppConfig::default()).unwrap();
+        let models = tauri::async_runtime::block_on(discover_models(
+            &client,
+            ImageProtocol::Gemini,
+            &base_url,
+            "fixture-key",
+        ))
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(models, vec!["custom-image", "second-image"]);
     }
 
     #[test]
