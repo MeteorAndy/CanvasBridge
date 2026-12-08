@@ -7,12 +7,13 @@ import Gallery, { type FilterState } from "./Gallery";
 import GalleryFilters from "./GalleryFilters";
 import InputPicker from "./InputPicker";
 import {
-  GROK_ENABLED,
+  getConfig,
+  IMAGE_PROTOCOLS,
   SIZE_OPTIONS,
   WORKFLOW_LABELS,
-  type Channel,
   type ImageJobRequest,
   type ImageJobResponse,
+  type ImageProtocol,
   type JobProgress,
   type PublicConfig,
   type SavedResult,
@@ -46,6 +47,20 @@ function formatDuration(milliseconds: number) {
   return hours > 0 ? `${hours}:${paddedMinutes}:${paddedSeconds}` : `${paddedMinutes}:${paddedSeconds}`;
 }
 
+function resolutionTier(size: string) {
+  const dimensions = /^(\d+)x(\d+)$/i.exec(size);
+  if (!dimensions) return null;
+  const longest = Math.max(Number(dimensions[1]), Number(dimensions[2]));
+  if (longest >= 3000) return 4;
+  return longest >= 1600 ? 2 : 1;
+}
+
+function maximumResolutionTier(protocol: ImageProtocol, workflow: Workflow) {
+  if (workflow === "batch_edit") return 1;
+  if (protocol === "xai" || (protocol === "openai" && workflow !== "generate")) return 2;
+  return 4;
+}
+
 function ResultImage({ result }: { result: SavedResult }) {
   const [src, setSrc] = useState<string | null>(null);
 
@@ -53,8 +68,9 @@ function ResultImage({ result }: { result: SavedResult }) {
     let ignore = false;
     let objectUrl: string | null = null;
     readFile(result.path).then(bytes => {
+      if (ignore) return;
       objectUrl = URL.createObjectURL(new Blob([bytes]));
-      if (!ignore) setSrc(objectUrl);
+      setSrc(objectUrl);
     }).catch(() => {});
     return () => {
       ignore = true;
@@ -62,7 +78,7 @@ function ResultImage({ result }: { result: SavedResult }) {
     };
   }, [result.path]);
 
-  return src ? <img src={src} alt="生成结果" /> : <span className="result-image-loading" />;
+  return src ? <img src={src} alt="生成结果" tabIndex={0} /> : <span className="result-image-loading" />;
 }
 
 export default function App() {
@@ -71,14 +87,13 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [tab, setTab] = useState<Tab>("create");
   const [workflow, setWorkflow] = useState<Workflow>("generate");
-  const [channel, setChannel] = useState<Channel>("image2");
   const [prompt, setPrompt] = useState("");
   const [inputPaths, setInputPaths] = useState<string[]>([]);
   const [maskPaths, setMaskPaths] = useState<string[]>([]);
   const [sizeChoice, setSizeChoice] = useState("auto");
   const [customSize, setCustomSize] = useState("1024x1024");
   const [count, setCount] = useState(1);
-  const [model, setModel] = useState("auto");
+  const [modelOverride, setModelOverride] = useState("");
   const [modelQuality, setModelQuality] = useState("auto");
   const [outputFormat, setOutputFormat] = useState<ImageJobRequest["outputFormat"]>("auto");
   const [encodingQuality, setEncodingQuality] = useState(80);
@@ -102,22 +117,24 @@ export default function App() {
     setLogs(previous => [{ time: nowTime(), level, message }, ...previous].slice(0, 100));
   }, []);
 
-  const fetchConfig = useCallback(async () => {
-    const [ready, loaded] = await Promise.all([
-      invoke<boolean>("has_config"),
-      invoke<PublicConfig>("get_config"),
-    ]);
-    return { ready, loaded };
-  }, []);
+  const protocol = config?.protocol ?? "openai";
+  const allowsOpenAiOptions = protocol === "openai";
+  const maxReferenceImages = protocol === "xai" ? 5 : 10;
+  const selectedModel = modelOverride.trim() || config?.image2_model;
+  const requestedSize = sizeChoice === "custom" ? customSize.trim() : sizeChoice;
+  const requestedTier = resolutionTier(requestedSize);
+  const maxTier = maximumResolutionTier(protocol, workflow);
+  const singleImage = requestedTier !== null && requestedTier > 1;
+  const requestedCount = workflow === "generate" && !singleImage ? count : 1;
 
   useEffect(() => {
     let ignore = false;
-    fetchConfig()
-      .then(({ ready, loaded }) => {
+    getConfig()
+      .then(loaded => {
         if (ignore) return;
         setConfig(loaded);
         setAllowFallback(loaded.allow_fallback);
-        setConfigReady(ready);
+        setConfigReady(loaded.image2_key_configured);
       })
       .catch(error => {
         if (ignore) return;
@@ -125,7 +142,7 @@ export default function App() {
         appendLog("error", `读取配置失败: ${String(error)}`);
       });
     return () => { ignore = true; };
-  }, [appendLog, fetchConfig]);
+  }, [appendLog]);
 
   useEffect(() => {
     let disposed = false;
@@ -164,42 +181,38 @@ export default function App() {
     setMaskPaths([]);
     if (next === "generate") setInputPaths([]);
     else if (next === "edit") setInputPaths(previous => previous.slice(0, 1));
-    else if (next === "multi_reference") setInputPaths(previous => previous.slice(0, 10));
-    if (next === "batch_edit" && channel === "grok") setChannel("image2");
-  };
-
-  const selectChannel = (next: Channel) => {
-    if (!GROK_ENABLED && next === "grok") return;
-    if (workflow === "batch_edit" && next === "grok") return;
-    setChannel(next);
-    setModel("auto");
-    if (next === "grok") setMaskPaths([]);
+    else if (next === "multi_reference") setInputPaths(previous => previous.slice(0, maxReferenceImages));
   };
 
   const validateForm = () => {
     if (!prompt.trim()) return "请输入提示词";
+    if (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 10) return "文生图数量必须为 1–10";
+    if (workflow !== "generate" && protocol === "gemini" && selectedModel?.replace(/^models\//, "").startsWith("imagen-")) {
+      return "当前 Imagen 模型仅支持文生图。请在输出设置中输入支持编辑的 Gemini 图像模型。";
+    }
     if (workflow === "edit" && inputPaths.length !== 1) return "单图编辑需要 1 张源图片";
     if (workflow === "batch_edit" && (inputPaths.length < 1 || inputPaths.length > 20)) return "批量编辑需要 1–20 张图片";
-    if (workflow === "multi_reference" && (inputPaths.length < 2 || inputPaths.length > 10)) return "多图参考需要 2–10 张图片";
-    if (sizeChoice === "custom" && !/^\d+x\d+$/i.test(customSize.trim())) return "自定义尺寸格式应为 WxH";
+    if (workflow === "multi_reference" && (inputPaths.length < 2 || inputPaths.length > maxReferenceImages)) return `多图参考需要 2–${maxReferenceImages} 张图片`;
+    if (sizeChoice === "custom" && requestedTier === null) return "自定义尺寸格式应为 WxH";
+    if (requestedTier !== null && requestedTier > maxTier) return `当前工作流最高支持 ${maxTier}K，请调整尺寸。`;
     return "";
   };
 
   const buildRequest = (): ImageJobRequest => ({
     workflow,
-    channel,
+    channel: "image2",
     prompt: prompt.trim(),
     inputPaths,
-    maskPath: maskPaths[0] ?? null,
-    size: sizeChoice === "custom" ? customSize.trim() : sizeChoice,
-    count: workflow === "generate" ? count : 1,
-    model: model === "auto" ? null : model,
-    modelQuality: modelQuality === "auto" ? null : modelQuality,
+    maskPath: allowsOpenAiOptions ? maskPaths[0] ?? null : null,
+    size: requestedSize,
+    count: requestedCount,
+    model: modelOverride.trim() || null,
+    modelQuality: allowsOpenAiOptions && modelQuality !== "auto" ? modelQuality : null,
     outputFormat,
     encodingQuality,
-    moderation: moderation === "auto" ? null : moderation,
-    inputFidelity,
-    allowFallback,
+    moderation: allowsOpenAiOptions && moderation !== "auto" ? moderation : null,
+    inputFidelity: allowsOpenAiOptions && inputFidelity,
+    allowFallback: allowsOpenAiOptions ? allowFallback : null,
   });
 
   const beginTiming = () => {
@@ -230,7 +243,7 @@ export default function App() {
     setProgress(null);
     const startedAt = beginTiming();
     let reportedDurationMs: number | undefined;
-    appendLog("info", `${WORKFLOW_LABELS[workflow]} | ${channel.toUpperCase()} | ${shortText(prompt)}`);
+    appendLog("info", `${WORKFLOW_LABELS[workflow]} | ${IMAGE_PROTOCOLS[protocol].label} | ${shortText(prompt)}`);
     try {
       const result = await invoke<ImageJobResponse>("start_image_job", { request: buildRequest() });
       reportedDurationMs = result.duration_ms;
@@ -277,11 +290,14 @@ export default function App() {
     }
   };
 
-  const handleSettingsSaved = async () => {
-    const { ready, loaded } = await fetchConfig();
+  const handleSettingsSaved = (loaded: PublicConfig) => {
+    if (config?.protocol !== loaded.protocol || config.base_url !== loaded.base_url || config.image2_model !== loaded.image2_model) {
+      setModelOverride("");
+    }
+    if (config?.protocol !== loaded.protocol) setMaskPaths([]);
     setConfig(loaded);
     setAllowFallback(loaded.allow_fallback);
-    setConfigReady(ready);
+    setConfigReady(loaded.image2_key_configured);
     setShowSettings(false);
   };
 
@@ -304,8 +320,8 @@ export default function App() {
     return <Settings isSetup onClose={() => {}} onSaved={handleSettingsSaved} />;
   }
 
-  const inputLimit = workflow === "edit" ? 1 : workflow === "batch_edit" ? 20 : 10;
-  const selectedSize = sizeChoice === "custom" ? customSize : sizeChoice;
+  const inputLimit = workflow === "edit" ? 1 : workflow === "batch_edit" ? 20 : maxReferenceImages;
+  const selectedSize = requestedSize === "auto" ? "自动尺寸" : requestedSize;
   const resultItems = response?.items.filter(item => item.result) ?? [];
 
   return (
@@ -342,20 +358,10 @@ export default function App() {
                 ))}
               </div>
 
-              {GROK_ENABLED && (
-                <div className="channel-switch" role="group" aria-label="图像通道">
-                  {(["image2", "grok"] as Channel[]).map(item => (
-                    <button type="button" key={item} className={channel === item ? "active" : ""} aria-pressed={channel === item} disabled={workflow === "batch_edit" && item === "grok"} onClick={() => selectChannel(item)}>
-                      {item === "image2" ? "Image2" : "Grok"}
-                    </button>
-                  ))}
-                </div>
-              )}
-
               {workflow !== "generate" && (
                 <InputPicker label={workflow === "multi_reference" ? "参考图片" : "源图片"} paths={inputPaths} max={inputLimit} disabled={loading} onChange={setInputPaths} onError={setError} />
               )}
-              {workflow === "edit" && channel === "image2" && (
+              {workflow === "edit" && allowsOpenAiOptions && (
                 <InputPicker label="编辑蒙版" paths={maskPaths} max={1} pngOnly disabled={loading} onChange={setMaskPaths} onError={setError} />
               )}
 
@@ -376,29 +382,28 @@ export default function App() {
               )}
 
               <details className="advanced-options">
-                <summary>输出设置 <span>{selectedSize} · {model === "auto" ? "自动模型" : model}</span></summary>
+                <summary>输出设置 <span>{selectedSize} · {selectedModel}</span></summary>
                 <div className="advanced-options-body">
                   <div className="options">
                     <label htmlFor="size-choice">尺寸
                       <select id="size-choice" value={sizeChoice} onChange={event => setSizeChoice(event.target.value)}>
-                        {SIZE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        {SIZE_OPTIONS.map(([value, label]) => <option key={value} value={value} disabled={(resolutionTier(value) ?? 1) > maxTier}>{label}</option>)}
                       </select>
                     </label>
                     {sizeChoice === "custom" && <label htmlFor="custom-size">自定义尺寸<input id="custom-size" value={customSize} onChange={event => setCustomSize(event.target.value)} /></label>}
                     {workflow === "generate" && (
-                      <label htmlFor="image-count">数量<input id="image-count" type="number" min={1} max={10} value={count} onChange={event => setCount(Number(event.target.value))} /></label>
+                      <label htmlFor="image-count">数量<input id="image-count" type="number" min={1} max={10} value={requestedCount} onChange={event => setCount(Number(event.target.value))} disabled={singleImage} /></label>
                     )}
                   </div>
                   <div className="options">
-                    <label htmlFor="model-select">模型
-                      <select id="model-select" value={model} onChange={event => setModel(event.target.value)}>
-                        <option value="auto">自动</option>
-                        {channel === "image2" ? <><option value="gpt-image-2">gpt-image-2</option><option value="gpt-image-2-pro">gpt-image-2-pro</option></> : <><option value="grok-imagine-image-lite">Grok Lite</option><option value="grok-imagine-image">Grok</option><option value="grok-imagine-image-pro">Grok Pro</option><option value="grok-imagine-image-edit">Grok Edit</option></>}
-                      </select>
+                    <label htmlFor="job-model" className={allowsOpenAiOptions ? undefined : "full-width-option"}>模型 · {IMAGE_PROTOCOLS[protocol].label}
+                      <input id="job-model" value={modelOverride} placeholder={config?.image2_model} onChange={event => setModelOverride(event.target.value)} spellCheck={false} />
                     </label>
-                    <label htmlFor="model-quality">模型质量
-                      <select id="model-quality" value={modelQuality} onChange={event => setModelQuality(event.target.value)}><option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select>
-                    </label>
+                    {allowsOpenAiOptions && (
+                      <label htmlFor="model-quality">模型质量
+                        <select id="model-quality" value={modelQuality} onChange={event => setModelQuality(event.target.value)}><option value="auto">自动</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select>
+                      </label>
+                    )}
                   </div>
                   <div className="options">
                     <label htmlFor="output-format">输出格式
@@ -408,13 +413,15 @@ export default function App() {
                       <label className="range-field" htmlFor="encoding-quality">编码质量 <span>{encodingQuality}</span><input id="encoding-quality" type="range" min={10} max={100} step={5} value={encodingQuality} onChange={event => setEncodingQuality(Number(event.target.value))} /></label>
                     )}
                   </div>
-                  {channel === "image2" && (
-                    <div className="options">
-                      <label htmlFor="moderation">内容审核<select id="moderation" value={moderation} onChange={event => setModeration(event.target.value)}><option value="auto">自动</option><option value="low">宽松</option></select></label>
-                      {workflow === "edit" && <label className="checkbox-label"><input type="checkbox" checked={inputFidelity} onChange={event => setInputFidelity(event.target.checked)} />高保真输入</label>}
-                    </div>
+                  {allowsOpenAiOptions && (
+                    <>
+                      <div className="options">
+                        <label htmlFor="moderation">内容审核<select id="moderation" value={moderation} onChange={event => setModeration(event.target.value)}><option value="auto">自动</option><option value="low">宽松</option></select></label>
+                        {workflow === "edit" && <label className="checkbox-label"><input type="checkbox" checked={inputFidelity} onChange={event => setInputFidelity(event.target.checked)} />高保真输入</label>}
+                      </div>
+                      <label className="checkbox-label"><input type="checkbox" checked={allowFallback} onChange={event => setAllowFallback(event.target.checked)} />失败时允许兼容接口回退</label>
+                    </>
                   )}
-                  <label className="checkbox-label"><input type="checkbox" checked={allowFallback} onChange={event => setAllowFallback(event.target.checked)} />失败时允许降级</label>
                   {maskPaths.length > 0 && outputFormat === "jpeg" && <div className="option-warning">JPEG 不保留透明通道</div>}
                 </div>
               </details>
@@ -454,7 +461,7 @@ export default function App() {
             {resultItems.length > 0 && (
               <div className="result-grid">
                 {resultItems.map(item => item.result && (
-                  <article className={`result-card ${item.result.used_fallback ? "fallback" : ""}`} key={item.result.id}>
+                  <article className={`result-card ${item.result.used_fallback ? "fallback" : ""}`} key={item.result.id} data-image-save-path={item.result.path}>
                     <ResultImage result={item.result} />
                     <footer><strong>{item.result.actual_size}</strong><span>{item.result.format.toUpperCase()} · {(item.result.size_bytes / 1024 / 1024).toFixed(2)}MB</span>{!item.result.size_honored && <em>尺寸未兑现</em>}</footer>
                   </article>
@@ -462,7 +469,7 @@ export default function App() {
               </div>
             )}
             {response.items.some(item => item.error) && <div className="job-item-errors">{response.items.filter(item => item.error).map(item => <p key={item.index}><strong>#{item.index + 1}</strong>{item.error}</p>)}</div>}
-            {response.notes.length > 0 && <details className="result-notes"><summary>路由备注 <span>{response.notes.length}</span></summary>{response.notes.map((note, index) => <p key={index}>{note}</p>)}</details>}
+            {response.notes.length > 0 && <details className="result-notes"><summary>处理备注 <span>{response.notes.length}</span></summary>{response.notes.map((note, index) => <p key={index}>{note}</p>)}</details>}
           </div>
         ) : (
           <div className="empty-state"><div className="empty-mark" aria-hidden="true">+</div><h2>开始一次图片创作</h2><p>{WORKFLOW_LABELS[workflow]}</p></div>

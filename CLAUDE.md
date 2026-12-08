@@ -21,14 +21,14 @@ pnpm build      # TypeScript check + Vite production build
 
 ## Architecture
 
-Independent Tauri 2 desktop workbench for GPT-Image-2 through configurable
-OpenAI-compatible image API relay services. Two layers:
+Independent Tauri 2 desktop workbench for OpenAI-compatible, Gemini, and xAI
+image APIs. Two layers:
 
 **Frontend** (`src/`): React 19 + TypeScript using Vite. `App.tsx` owns the creation workflows and coordinates settings, gallery, filters, result cards, and lightbox views. It communicates with the backend through Tauri `invoke()` calls and events.
 
 **Backend** (`src-tauri/src/`): Rust modules own configuration and OS-vault credentials, validated local inputs, request routing, retries/fallback, cancellation, guarded downloads, persisted job history, and gallery operations. `lib.rs` exposes those operations as Tauri commands.
 
-The current UI and backend accept the Image2 channel only. Legacy Grok data types remain for compatibility but the channel is deliberately disabled.
+The active configuration selects one protocol, API address, and default model. The legacy `image2` channel identifier remains in storage and IPC. Native xAI uses the active protocol configuration.
 
 **Tauri capabilities** (`src-tauri/capabilities/default.json`): grants the native dialog and filesystem permissions required by the workflows.
 

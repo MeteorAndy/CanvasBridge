@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./assets/canvasbridge-icon.png" alt="CanvasBridge icon" width="112" />
   <h1>CanvasBridge</h1>
-  <p>面向非技术创作者的 GPT-Image-2 桌面 AIGC 工作台</p>
+  <p>面向非技术创作者的桌面 AI 图像工作台</p>
   <p>
     <a href="https://github.com/MeteorAndy/CanvasBridge/releases"><img src="https://img.shields.io/badge/version-0.1.0-black?style=flat-square" alt="Version 0.1.0" /></a>
     <img src="https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square" alt="Windows" />
@@ -21,7 +21,7 @@
   </p>
 </div>
 
-CanvasBridge 将 GPT-Image-2 的生成、编辑、批处理和结果管理整理成一套完整的原生桌面流程。它可以连接提供 OpenAI 兼容图像接口的中转服务，让用户无需运行 Python、MCP Server 或编写 API 调用代码，也能完成日常 AIGC 图片创作。
+CanvasBridge 将 AI 图像生成、编辑、批处理与结果管理集中在原生桌面应用中，支持 OpenAI 兼容、Google Gemini 和 xAI 图像协议。
 
 > [!IMPORTANT]
 > CanvasBridge 是独立第三方项目，与 MicuAPI 不存在隶属、合作、代理、代表或背书关系。本文包含一处已明确披露的个人推荐返利链接；使用任何 API 服务前，请自行确认其计费、内容政策与数据处理条款。
@@ -40,9 +40,9 @@ CanvasBridge 将 GPT-Image-2 的生成、编辑、批处理和结果管理整理
 
 ## 项目目标
 
-很多 OpenAI 兼容中转服务虽然提供 GPT-Image-2 接口，但实际使用仍要求用户理解模型名、端点、图片编码、重试和文件保存。CanvasBridge 把这些技术细节收进应用内部，重点服务于以下用户：
+CanvasBridge 将端点、图片编码、重试和文件保存封装在应用内，服务于以下用户。
 
-- 希望通过图形界面使用 GPT-Image-2 的设计师、运营和内容创作者。
+- 希望通过图形界面使用 AI 生图模型 的设计师、运营和内容创作者。
 - 需要重复执行图片编辑、批量处理和多图参考任务的用户。
 - 使用 OpenAI 兼容中转服务，但不希望维护脚本或 MCP 运行时的用户。
 - 希望生成结果、任务状态与历史记录都保存在本地的用户。
@@ -54,16 +54,16 @@ CanvasBridge 将 GPT-Image-2 的生成、编辑、批处理和结果管理整理
 | 工作流 | 输入 | 输出与限制 |
 | --- | --- | --- |
 | 文生图 | 提示词 | 每次 1-10 张；2K/4K 自动限制为单张 |
-| 单图编辑 | 1 张源图，可选同尺寸 alpha PNG 蒙版 | 1 张编辑结果；支持 1K/2K |
+| 单图编辑 | 1 张源图，可选同尺寸 alpha PNG 蒙版 | 1 张编辑结果，尺寸上限取决于所选协议和模型 |
 | 批量编辑 | 1-20 张源图和一条统一指令 | 每张源图独立产出；当前仅支持 1K |
-| 多图参考 | 2-10 张参考图 | 融合参考特征并生成 1 张新图 |
+| 多图参考 | 2-10 张参考图，xAI 上限 5 张 | 融合参考特征并生成 1 张新图 |
 
 ### 模型、尺寸与输出
 
-- 支持 `gpt-image-2` 与 `gpt-image-2-pro`，当前版本不开放 Grok 生图通道。
+- 每个任务使用设置中的默认模型，或使用在创作页手动填写的本次模型。
 - 提供 1K、2K、4K 常用尺寸以及 `256-4096` 范围内、8 的倍数自定义尺寸。
 - 自动从提示词中的比例、横竖屏和 2K/4K 关键词推断尺寸。
-- 2K/4K 请求自动路由至 `gpt-image-2-pro`，并在结果中保留路由说明。
+- 可用尺寸由服务和模型决定。任务保留所选模型，并在结果中记录请求与实际尺寸。
 - 输出可保持服务端原格式，也可转换为 PNG、JPEG 或 WebP。
 - JPEG/WebP 编码质量与模型质量分别控制，避免概念混淆。
 
@@ -79,6 +79,7 @@ CanvasBridge 将 GPT-Image-2 的生成、编辑、批处理和结果管理整理
 
 - 按关键词、工作流、比例、时间和收藏状态筛选结果。
 - 支持灯箱预览、前后切换、复制图片、打开文件位置和继续编辑。
+- 在图库卡片、灯箱、生成结果或输入图预览上右键选择「图片另存为」，可按原图编码保存为 PNG、JPEG 或 WebP。
 - 支持多选、批量导出和批量删除；导出失败项会保留以便重试。
 - 保存请求尺寸、实际尺寸、文件格式、大小、模型、提示词和任务历史。
 - 新安装默认保存到系统图片目录下的 `CanvasBridge` 文件夹，也可自行修改。
@@ -98,7 +99,7 @@ CanvasBridge 将 GPT-Image-2 的生成、编辑、批处理和结果管理整理
 flowchart LR
     UI["React 创作界面"] --> CMD["Tauri 命令边界"]
     CMD --> JOB["Rust 任务与路由服务"]
-    JOB --> API["OpenAI 兼容图像 API"]
+    JOB --> API["OpenAI 兼容 / Google Gemini / xAI"]
     JOB --> VAULT["Windows 系统凭据库"]
     JOB --> IO["图片校验与格式转换"]
     IO --> GALLERY["本地图库与任务历史"]
@@ -115,13 +116,12 @@ flowchart LR
 
 ### 首次配置
 
-1. 准备支持 GPT-Image-2 的 OpenAI 兼容服务地址与 API Key。
-2. 启动 CanvasBridge，在首次设置页填写 Base URL、模型名与 API Key。
-3. 点击“测试”确认服务可访问且模型列表可见。
-4. 选择本地图库目录、响应策略与网络策略，然后保存设置。
-5. 返回创作页，选择工作流、尺寸和输出格式后开始任务。
+1. 从服务商获取 API 地址和 API Key。
+2. 启动 CanvasBridge，选择对应协议，填写 Base URL 和 API Key。
+3. 点击“检索模型”并选择默认模型，也可直接手动输入模型名称并保存。模型列表和生成权限由服务商决定。
+4. 选择本地图库目录和网络策略，保存设置后返回创作页。
 
-Base URL 可以填写服务根地址或以 `/v1` 结尾的地址，CanvasBridge 会避免重复拼接版本路径。保存新凭据或更换地址时，应用会通过 `/v1/models` 验证服务；临时网络故障时，用户可明确选择保存为未验证配置。
+Base URL 可以填写服务根地址或包含版本路径的地址，例如 OpenAI 的 `/v1`、Gemini 的 `/v1beta`。更换地址或协议时，填写新服务的 API Key。手动配置可保存为未验证状态。
 
 > [!WARNING]
 > 真实图片请求可能产生费用。CanvasBridge 不提供 API 额度，也不会代替服务商进行计费或内容审核。
@@ -135,16 +135,13 @@ Base URL 可以填写服务根地址或以 `/v1` 结尾的地址，CanvasBridge 
 
 ## 接口兼容性
 
-中转服务至少需要提供下列 OpenAI 风格端点中的相应能力：
+| 协议 | 模型检索 | 文生图与编辑 |
+| --- | --- | --- |
+| OpenAI 兼容 | `GET /v1/models` | `POST /v1/images/generations`、`POST /v1/images/edits` |
+| Google Gemini | `GET /v1beta/models` | `POST /v1beta/models/{model}:generateContent` |
+| xAI | `GET /v1/image-generation-models`，兼容 `GET /v1/models` | `POST /v1/images/generations`、`POST /v1/images/edits` |
 
-| 端点 | 用途 |
-| --- | --- |
-| `GET /v1/models` | 凭据与模型可用性检查 |
-| `POST /v1/images/generations` | 文生图及部分兼容编辑流程 |
-| `POST /v1/images/edits` | 图片编辑与多图参考 |
-| `POST /v1/chat/completions` | 启用降级时的兼容回退路径 |
-
-不同中转服务对尺寸、蒙版、多图输入、响应格式和流式输出的实现可能不同。“OpenAI 兼容”不代表所有高级能力都可用，最终行为以所连接服务为准。
+Google 官方 Gemini API 提供 Gemini 图像模型。仍提供 Imagen `:predict` 接口的兼容服务可以用于文生图。蒙版、多图输入和尺寸上限由所选协议和模型决定。OpenAI 兼容中转服务可选用 `POST /v1/chat/completions` 作为保留同一模型的回退路径。
 
 ## 本地开发
 
@@ -152,7 +149,7 @@ Base URL 可以填写服务根地址或以 `/v1` 结尾的地址，CanvasBridge 
 
 - Node.js `^20.19.0` 或 `>=22.12.0`
 - pnpm
-- Rust `1.77.2` 或更高版本
+- Rust `1.88` 或更高版本
 - [Tauri 2 平台依赖](https://v2.tauri.app/start/prerequisites/)
 - Windows WebView2 与 Microsoft C++ Build Tools
 

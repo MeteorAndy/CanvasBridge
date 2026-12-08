@@ -1,9 +1,11 @@
 mod config;
 mod gallery;
 mod image_io;
+mod image_protocol;
 mod image_service;
 
 use config::Channel;
+use image_protocol::ImageProtocol;
 use image_service::{ImageJobRequest, ImageJobResponse, JobManager};
 use tauri::{AppHandle, State};
 
@@ -36,8 +38,8 @@ async fn save_config(request: config::ConfigUpdate) -> Result<config::PublicConf
 
 #[tauri::command]
 async fn has_config() -> Result<bool, String> {
-    let _ = config::read_config()?;
-    Ok(config::read_credential(Channel::Image2)?.is_some())
+    let config = config::read_config()?;
+    Ok(config::read_credential(&config, Channel::Image2)?.is_some())
 }
 
 #[tauri::command]
@@ -45,9 +47,11 @@ async fn test_channel(
     channel: Channel,
     key_override: Option<String>,
     base_url: Option<String>,
+    protocol: Option<ImageProtocol>,
+    use_shell_proxy: Option<bool>,
 ) -> Result<image_service::ChannelTestResult, String> {
     ensure_channel_enabled(channel)?;
-    image_service::test_channel(channel, key_override, base_url).await
+    image_service::test_channel(channel, key_override, base_url, protocol, use_shell_proxy).await
 }
 
 #[tauri::command]
@@ -102,7 +106,7 @@ async fn retry_image_job(
         }
         image_service::Workflow::Edit | image_service::Workflow::MultiReference => {}
     }
-    image_service::run_job(request, &manager, &app).await
+    image_service::retry_job(request, job.protocol, job.api_base_url, &manager, &app).await
 }
 
 #[tauri::command]
