@@ -3,7 +3,7 @@
   <h1>CanvasBridge</h1>
   <p>面向非技术创作者的桌面 AI 图像工作台</p>
   <p>
-    <a href="https://github.com/MeteorAndy/CanvasBridge/releases"><img src="https://img.shields.io/badge/version-0.1.0-black?style=flat-square" alt="Version 0.1.0" /></a>
+    <a href="https://github.com/MeteorAndy/CanvasBridge/releases"><img src="https://img.shields.io/badge/version-0.2.0-black?style=flat-square" alt="Version 0.2.0" /></a>
     <img src="https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square" alt="Windows" />
     <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2" />
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-34A853?style=flat-square" alt="MIT License" /></a>
